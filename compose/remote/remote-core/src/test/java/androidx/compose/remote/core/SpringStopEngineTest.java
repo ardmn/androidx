@@ -15,6 +15,9 @@
  */
 package androidx.compose.remote.core;
 
+import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.Truth.assertWithMessage;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -22,6 +25,7 @@ import static org.junit.Assert.assertTrue;
 import androidx.compose.remote.core.operations.FloatExpression;
 import androidx.compose.remote.core.operations.ShaderData;
 import androidx.compose.remote.core.operations.Utils;
+import androidx.compose.remote.core.operations.utilities.AnimatedFloatExpression;
 import androidx.compose.remote.core.operations.utilities.ArrayAccess;
 import androidx.compose.remote.core.operations.utilities.CollectionsAccess;
 import androidx.compose.remote.core.operations.utilities.DataMap;
@@ -459,6 +463,178 @@ public class SpringStopEngineTest {
                     "Settled spring requested a repaint at t=" + time, context.mRepaintRequested);
             assertFalse("Settled spring marked itself dirty at t=" + time, expr.isDirty());
             assertEquals(1f, context.getFloat(springVarId), 0.0001f);
+        }
+    }
+
+    /** Restarting a moving spring at a value must leave it at rest there, with no velocity. */
+    @Test
+    public void setInitialValue_onMovingSpring_restartsAtRest() {
+        SpringStopEngine spring = new SpringStopEngine(criticallyDampedSpringSpec());
+        spring.setInitialValue(0f);
+        spring.setTargetValue(1f);
+        spring.get(0.032f);
+        assertThat(spring.isStopped()).isFalse();
+
+        spring.setInitialValue(0.5f);
+        spring.setTargetValue(0.5f);
+
+        assertThat(spring.isStopped()).isTrue();
+        assertThat(spring.get(0.048f)).isEqualTo(0.5f);
+    }
+
+    /**
+     * A spring over {@code done / total} reads NaN until the host loads {@code total}. Once the
+     * inputs are finite it must settle on the value and stop asking for frames.
+     */
+    @Test
+    public void floatExpressionSpring_nanAtStartup_recoversWhenInputsAreFinite() {
+        FakeRemoteContext context = new FakeRemoteContext();
+        FloatExpression expr = newProgressSpring(context, 0f, 0f);
+        float time = 0f;
+        for (int frame = 0; frame < 3; frame++) {
+            time += FRAME_SECONDS;
+            stepFrame(expr, context, time);
+        }
+        assertThat(context.getFloat(PROGRESS_ID)).isNaN();
+
+        context.loadFloat(DONE_ID, 1f);
+        context.loadFloat(TOTAL_ID, 2f);
+        assertSettlesQuietly(expr, context, time, 0.5f);
+    }
+
+    /** A single 0 / 0 frame in the middle of a spring's motion must not leave it NaN forever. */
+    @Test
+    public void floatExpressionSpring_nanMidMotion_recoversWhenInputsAreFinite() {
+        assertRecoversFromOneFrameMidMotion(0f, 0f);
+    }
+
+    /** A single 1 / 0 frame in the middle of a spring's motion must not leave it NaN forever. */
+    @Test
+    public void floatExpressionSpring_infinityMidMotion_recoversWhenInputsAreFinite() {
+        assertRecoversFromOneFrameMidMotion(1f, 0f);
+    }
+
+    /**
+     * 1 / 0 on the first frame at t = 0 restarts the spring at infinity without stepping it. Once
+     * the inputs are finite it must settle on the value.
+     */
+    @Test
+    public void floatExpressionSpring_infinityAtStartup_recoversWhenInputsAreFinite() {
+        FakeRemoteContext context = new FakeRemoteContext();
+        FloatExpression expr = newProgressSpring(context, 1f, 0f);
+        stepFrame(expr, context, 0f);
+        assertThat(context.getFloat(PROGRESS_ID)).isPositiveInfinity();
+
+        context.loadFloat(TOTAL_ID, 2f);
+        assertSettlesQuietly(expr, context, 0f, 0.5f);
+    }
+
+    /**
+     * A settled spring that sees 1 / 0 for one frame has not moved yet, so the next finite value
+     * must animate from where it is, not snap there.
+     */
+    @Test
+    public void floatExpressionSpring_infinityWhileSettled_animatesToNextValue() {
+        FakeRemoteContext context = new FakeRemoteContext();
+        FloatExpression expr = newProgressSpring(context, 1f, 1f);
+        float time = FRAME_SECONDS;
+        stepFrame(expr, context, time);
+
+        context.loadFloat(TOTAL_ID, 0f);
+        time += FRAME_SECONDS;
+        stepFrame(expr, context, time);
+        assertThat(context.getFloat(PROGRESS_ID)).isEqualTo(1f);
+
+        context.loadFloat(TOTAL_ID, 2f);
+        time += FRAME_SECONDS;
+        stepFrame(expr, context, time);
+        float firstFrame = context.getFloat(PROGRESS_ID);
+        assertThat(firstFrame).isGreaterThan(0.55f);
+        assertThat(firstFrame).isLessThan(1f);
+
+        assertSettlesQuietly(expr, context, time, 0.5f);
+    }
+
+    /** One frame at about 60 fps. */
+    private static final float FRAME_SECONDS = 0.016f;
+
+    private static final int DONE_ID = 1001;
+    private static final int TOTAL_ID = 1002;
+    private static final int PROGRESS_ID = 1003;
+
+    /** A critically damped spring over {@code done / total}, the inputs loaded in context. */
+    private static FloatExpression newProgressSpring(
+            FakeRemoteContext context, float done, float total) {
+        context.loadFloat(DONE_ID, done);
+        context.loadFloat(TOTAL_ID, total);
+        return new FloatExpression(
+                PROGRESS_ID,
+                new float[] {
+                    Utils.asNan(DONE_ID), Utils.asNan(TOTAL_ID), AnimatedFloatExpression.DIV
+                },
+                criticallyDampedSpringSpec());
+    }
+
+    /** A critically damped spring with stiffness 1400. */
+    private static float[] criticallyDampedSpringSpec() {
+        float stiffness = 1400f;
+        float damping = (float) (2.0 * Math.sqrt(stiffness));
+        return new float[] {0f, stiffness, damping, 0.001f, Float.intBitsToFloat(0)};
+    }
+
+    /**
+     * Moves a progress spring from 0 towards 1, feeds it {@code badDone / badTotal} for one frame,
+     * then 1 / 1 again, and checks that it settles at 1.
+     */
+    private static void assertRecoversFromOneFrameMidMotion(float badDone, float badTotal) {
+        FakeRemoteContext context = new FakeRemoteContext();
+        FloatExpression expr = newProgressSpring(context, 0f, 1f);
+        float time = FRAME_SECONDS;
+        stepFrame(expr, context, time);
+
+        context.loadFloat(DONE_ID, 1f);
+        for (int frame = 0; frame < 5; frame++) {
+            time += FRAME_SECONDS;
+            stepFrame(expr, context, time);
+        }
+        float midMotion = context.getFloat(PROGRESS_ID);
+        assertThat(midMotion).isGreaterThan(0.05f);
+        assertThat(midMotion).isLessThan(0.95f);
+
+        context.loadFloat(DONE_ID, badDone);
+        context.loadFloat(TOTAL_ID, badTotal);
+        time += FRAME_SECONDS;
+        stepFrame(expr, context, time);
+        assertThat(Float.isFinite(context.getFloat(PROGRESS_ID))).isFalse();
+
+        context.loadFloat(DONE_ID, 1f);
+        context.loadFloat(TOTAL_ID, 1f);
+        assertSettlesQuietly(expr, context, time, 1f);
+    }
+
+    private static void stepFrame(FloatExpression expr, FakeRemoteContext context, float time) {
+        context.mRepaintRequested = false;
+        expr.markNotDirty();
+        context.setAnimationTime(time);
+        expr.updateVariables(context);
+        expr.apply(context);
+    }
+
+    /** Runs a second of frames after {@code time}, then a quiet second at {@code expected}. */
+    private static void assertSettlesQuietly(
+            FloatExpression expr, FakeRemoteContext context, float time, float expected) {
+        for (int frame = 1; frame <= 60; frame++) {
+            stepFrame(expr, context, time + frame * FRAME_SECONDS);
+        }
+        assertThat(context.getFloat(PROGRESS_ID)).isWithin(0.001f).of(expected);
+        for (int frame = 61; frame <= 120; frame++) {
+            float frameTime = time + frame * FRAME_SECONDS;
+            stepFrame(expr, context, frameTime);
+            assertWithMessage("Repaint requested at t=" + frameTime)
+                    .that(context.mRepaintRequested)
+                    .isFalse();
+            assertWithMessage("Marked dirty at t=" + frameTime).that(expr.isDirty()).isFalse();
+            assertThat(context.getFloat(PROGRESS_ID)).isWithin(0.0001f).of(expected);
         }
     }
 
