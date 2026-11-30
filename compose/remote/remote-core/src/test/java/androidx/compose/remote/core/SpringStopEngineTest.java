@@ -472,14 +472,14 @@ public class SpringStopEngineTest {
         SpringStopEngine spring = new SpringStopEngine(criticallyDampedSpringSpec());
         spring.setInitialValue(0f);
         spring.setTargetValue(1f);
-        spring.get(0.032f);
+        spring.get(2 * FRAME_SECONDS);
         assertThat(spring.isStopped()).isFalse();
 
         spring.setInitialValue(0.5f);
         spring.setTargetValue(0.5f);
 
         assertThat(spring.isStopped()).isTrue();
-        assertThat(spring.get(0.048f)).isEqualTo(0.5f);
+        assertThat(spring.get(3 * FRAME_SECONDS)).isEqualTo(0.5f);
     }
 
     /**
@@ -573,7 +573,7 @@ public class SpringStopEngineTest {
         time += FRAME_SECONDS;
         stepFrame(expr, context, time);
         float firstFrame = context.getFloat(PROGRESS_ID);
-        assertThat(firstFrame).isGreaterThan(0.55f);
+        assertThat(firstFrame).isGreaterThan(0.5f + MID_MOTION_MARGIN);
         assertThat(firstFrame).isLessThan(1f);
 
         assertSettlesQuietly(expr, context, time, 0.5f);
@@ -581,6 +581,21 @@ public class SpringStopEngineTest {
 
     /** One frame at about 60 fps. */
     private static final float FRAME_SECONDS = 0.016f;
+
+    /** Frames in about one second at {@link #FRAME_SECONDS}. */
+    private static final int FRAMES_PER_SECOND = 60;
+
+    /** How close a spring must stay to its rest value to stop, in the spring spec. */
+    private static final float STOP_THRESHOLD = 0.001f;
+
+    /** How far a value must be from both ends of a move to count as mid-motion, not snapped. */
+    private static final float MID_MOTION_MARGIN = 0.05f;
+
+    /** How close a value must be to its target after a second of frames. */
+    private static final float SETTLED_TOLERANCE = 0.001f;
+
+    /** How close a value must stay to its target while no frames are requested. */
+    private static final float QUIET_TOLERANCE = 0.0001f;
 
     private static final int DONE_ID = 1001;
     private static final int TOTAL_ID = 1002;
@@ -603,7 +618,7 @@ public class SpringStopEngineTest {
     private static float[] criticallyDampedSpringSpec() {
         float stiffness = 1400f;
         float damping = (float) (2.0 * Math.sqrt(stiffness));
-        return new float[] {0f, stiffness, damping, 0.001f, Float.intBitsToFloat(0)};
+        return new float[] {0f, stiffness, damping, STOP_THRESHOLD, Float.intBitsToFloat(0)};
     }
 
     /**
@@ -623,8 +638,8 @@ public class SpringStopEngineTest {
             stepFrame(expr, context, time);
         }
         float midMotion = context.getFloat(PROGRESS_ID);
-        assertThat(midMotion).isGreaterThan(0.05f);
-        assertThat(midMotion).isLessThan(0.95f);
+        assertThat(midMotion).isGreaterThan(MID_MOTION_MARGIN);
+        assertThat(midMotion).isLessThan(1f - MID_MOTION_MARGIN);
 
         context.loadFloat(DONE_ID, badDone);
         context.loadFloat(TOTAL_ID, badTotal);
@@ -672,18 +687,18 @@ public class SpringStopEngineTest {
     /** Runs a second of frames after {@code time}, then a quiet second at {@code expected}. */
     private static void assertSettlesQuietly(
             FloatExpression expr, FakeRemoteContext context, float time, float expected) {
-        for (int frame = 1; frame <= 60; frame++) {
+        for (int frame = 1; frame <= FRAMES_PER_SECOND; frame++) {
             stepFrame(expr, context, time + frame * FRAME_SECONDS);
         }
-        assertThat(context.getFloat(PROGRESS_ID)).isWithin(0.001f).of(expected);
-        for (int frame = 61; frame <= 120; frame++) {
+        assertThat(context.getFloat(PROGRESS_ID)).isWithin(SETTLED_TOLERANCE).of(expected);
+        for (int frame = FRAMES_PER_SECOND + 1; frame <= 2 * FRAMES_PER_SECOND; frame++) {
             float frameTime = time + frame * FRAME_SECONDS;
             stepFrame(expr, context, frameTime);
             assertWithMessage("Repaint requested at t=" + frameTime)
                     .that(context.mRepaintRequested)
                     .isFalse();
             assertWithMessage("Marked dirty at t=" + frameTime).that(expr.isDirty()).isFalse();
-            assertThat(context.getFloat(PROGRESS_ID)).isWithin(0.0001f).of(expected);
+            assertThat(context.getFloat(PROGRESS_ID)).isWithin(QUIET_TOLERANCE).of(expected);
         }
     }
 
