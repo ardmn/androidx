@@ -505,13 +505,37 @@ public class SpringStopEngineTest {
     /** A single 0 / 0 frame in the middle of a spring's motion must not leave it NaN forever. */
     @Test
     public void floatExpressionSpring_nanMidMotion_recoversWhenInputsAreFinite() {
-        assertRecoversFromOneFrameMidMotion(0f, 0f);
+        assertRecoversFromBadFrameMidMotion(0f, 0f);
     }
 
     /** A single 1 / 0 frame in the middle of a spring's motion must not leave it NaN forever. */
     @Test
     public void floatExpressionSpring_infinityMidMotion_recoversWhenInputsAreFinite() {
-        assertRecoversFromOneFrameMidMotion(1f, 0f);
+        assertRecoversFromBadFrameMidMotion(1f, 0f);
+    }
+
+    /** A single -1 / 0 frame in the middle of a spring's motion must not leave it NaN forever. */
+    @Test
+    public void floatExpressionSpring_negativeInfinityMidMotion_recoversWhenInputsAreFinite() {
+        assertRecoversFromBadFrameMidMotion(-1f, 0f);
+    }
+
+    /**
+     * A settled spring that sees 0 / 0 for two frames steps towards NaN on the second one. Once
+     * the inputs are finite it must settle on the value.
+     */
+    @Test
+    public void floatExpressionSpring_nanTwiceWhileSettled_recoversWhenInputsAreFinite() {
+        assertRecoversFromBadFramesWhileSettled(0f, 0f);
+    }
+
+    /**
+     * A settled spring that sees 1 / 0 for two frames steps towards infinity on the second one.
+     * Once the inputs are finite it must settle on the value.
+     */
+    @Test
+    public void floatExpressionSpring_infinityTwiceWhileSettled_recoversWhenInputsAreFinite() {
+        assertRecoversFromBadFramesWhileSettled(1f, 0f);
     }
 
     /**
@@ -584,9 +608,10 @@ public class SpringStopEngineTest {
 
     /**
      * Moves a progress spring from 0 towards 1, feeds it {@code badDone / badTotal} for one frame,
-     * then 1 / 1 again, and checks that it settles at 1.
+     * checks that it reads NaN (a step towards infinity gives infinity minus infinity), then feeds
+     * it 1 / 1 again and checks that it settles at 1.
      */
-    private static void assertRecoversFromOneFrameMidMotion(float badDone, float badTotal) {
+    private static void assertRecoversFromBadFrameMidMotion(float badDone, float badTotal) {
         FakeRemoteContext context = new FakeRemoteContext();
         FloatExpression expr = newProgressSpring(context, 0f, 1f);
         float time = FRAME_SECONDS;
@@ -605,11 +630,35 @@ public class SpringStopEngineTest {
         context.loadFloat(TOTAL_ID, badTotal);
         time += FRAME_SECONDS;
         stepFrame(expr, context, time);
-        assertThat(Float.isFinite(context.getFloat(PROGRESS_ID))).isFalse();
+        assertThat(context.getFloat(PROGRESS_ID)).isNaN();
 
         context.loadFloat(DONE_ID, 1f);
         context.loadFloat(TOTAL_ID, 1f);
         assertSettlesQuietly(expr, context, time, 1f);
+    }
+
+    /**
+     * Settles a progress spring at 1, feeds it {@code badDone / badTotal} for two frames, checks
+     * that it reads NaN, then feeds it 1 / 2 and checks that it settles at 0.5.
+     */
+    private static void assertRecoversFromBadFramesWhileSettled(float badDone, float badTotal) {
+        FakeRemoteContext context = new FakeRemoteContext();
+        FloatExpression expr = newProgressSpring(context, 1f, 1f);
+        float time = FRAME_SECONDS;
+        stepFrame(expr, context, time);
+        assertThat(context.getFloat(PROGRESS_ID)).isEqualTo(1f);
+
+        context.loadFloat(DONE_ID, badDone);
+        context.loadFloat(TOTAL_ID, badTotal);
+        for (int frame = 0; frame < 2; frame++) {
+            time += FRAME_SECONDS;
+            stepFrame(expr, context, time);
+        }
+        assertThat(context.getFloat(PROGRESS_ID)).isNaN();
+
+        context.loadFloat(DONE_ID, 1f);
+        context.loadFloat(TOTAL_ID, 2f);
+        assertSettlesQuietly(expr, context, time, 0.5f);
     }
 
     private static void stepFrame(FloatExpression expr, FakeRemoteContext context, float time) {
