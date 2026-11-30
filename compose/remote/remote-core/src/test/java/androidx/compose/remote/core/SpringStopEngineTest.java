@@ -521,8 +521,8 @@ public class SpringStopEngineTest {
     }
 
     /**
-     * A settled spring that sees 0 / 0 for two frames steps towards NaN on the second one. Once
-     * the inputs are finite it must settle on the value.
+     * A settled spring that sees 0 / 0 for two frames gets a NaN velocity from the step on the
+     * second one. Once the inputs are finite it must settle on the value.
      */
     @Test
     public void floatExpressionSpring_nanTwiceWhileSettled_recoversWhenInputsAreFinite() {
@@ -623,8 +623,7 @@ public class SpringStopEngineTest {
 
     /**
      * Moves a progress spring from 0 towards 1, feeds it {@code badDone / badTotal} for one frame,
-     * checks that it reads NaN (a step towards infinity gives infinity minus infinity), then feeds
-     * it 1 / 1 again and checks that it settles at 1.
+     * checks that it reads NaN, then feeds it 1 / 1 again and checks that it settles at 1.
      */
     private static void assertRecoversFromBadFrameMidMotion(float badDone, float badTotal) {
         FakeRemoteContext context = new FakeRemoteContext();
