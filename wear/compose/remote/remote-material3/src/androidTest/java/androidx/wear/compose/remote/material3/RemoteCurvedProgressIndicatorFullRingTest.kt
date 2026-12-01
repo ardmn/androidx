@@ -31,6 +31,7 @@ import androidx.wear.compose.remote.material3.util.ComponentContainer
 import androidx.wear.compose.remote.material3.util.SCREENSHOT_GOLDEN_DIRECTORY
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestName
 import org.junit.runner.Description
 import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
@@ -49,6 +50,8 @@ class RemoteCurvedProgressIndicatorFullRingTest {
             matcher = MSSIMMatcher(threshold = 0.999),
         )
 
+    @get:Rule val testName = TestName()
+
     private val context: Context = ApplicationProvider.getApplicationContext()
 
     private val creationDisplayInfo = createRemoteCreationDisplayInfo(context, Size(400f, 400f))
@@ -56,8 +59,7 @@ class RemoteCurvedProgressIndicatorFullRingTest {
     @Test
     fun indicator_fullRing_99_progress() {
         remoteComposeTestRule.runScreenshotTest(
-            goldenScreenshotName =
-                goldenNameNextToOtherCurvedGoldens(testName = "indicator_fullRing_99_progress"),
+            goldenScreenshotName = goldenNameNextToOtherCurvedGoldens(),
             remoteCreationDisplayInfo = creationDisplayInfo,
         ) {
             ComponentContainer { RemoteCurvedProgressFullRing99Progress() }
@@ -67,21 +69,20 @@ class RemoteCurvedProgressIndicatorFullRingTest {
     @Test
     fun indicator_fullRing_100_progress() {
         remoteComposeTestRule.runScreenshotTest(
-            goldenScreenshotName =
-                goldenNameNextToOtherCurvedGoldens(testName = "indicator_fullRing_100_progress"),
+            goldenScreenshotName = goldenNameNextToOtherCurvedGoldens(),
             remoteCreationDisplayInfo = creationDisplayInfo,
         ) {
             ComponentContainer { RemoteCurvedProgressFullRing100Progress() }
         }
     }
 
-    /** Names the golden as if [testName] were in [RemoteCurvedProgressIndicatorTest]. */
-    private fun goldenNameNextToOtherCurvedGoldens(testName: String): GoldenScreenshotName =
+    /** Names the golden as if the running test were in [RemoteCurvedProgressIndicatorTest]. */
+    private fun goldenNameNextToOtherCurvedGoldens(): GoldenScreenshotName =
         GoldenScreenshotName(
             description =
                 Description.createTestDescription(
                     RemoteCurvedProgressIndicatorTest::class.java,
-                    testName,
+                    testName.methodName,
                 )
         )
 }
