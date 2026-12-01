@@ -198,7 +198,7 @@ private fun RemoteCurvedProgressIndicatorCollapseNoFadeOut96ProgressPreview(
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressFullRing99ProgressPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressFullRing99Progress() }
@@ -208,7 +208,7 @@ private fun RemoteCurvedProgressFullRing99ProgressPreview(
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressFullRing100ProgressPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressFullRing100Progress() }
