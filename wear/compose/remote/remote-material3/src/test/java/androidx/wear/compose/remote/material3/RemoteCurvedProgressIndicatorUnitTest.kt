@@ -91,7 +91,7 @@ class RemoteCurvedProgressIndicatorUnitTest {
         }
         val closedMissingSamples = painter.countPinchSamplesNotIndicator(aroundDegrees = startAngle)
 
-        painter.setFloat(ProgressName, 0.99f)
+        painter.setFloat(ProgressName, JustShortOfFullProgress)
         val reopenedMissingSamples =
             painter.countPinchSamplesNotIndicator(aroundDegrees = startAngle)
         painter.setFloat(ProgressName, 1f)
@@ -108,7 +108,7 @@ class RemoteCurvedProgressIndicatorUnitTest {
         val startAngle = 270f
         val painter = painterRule.paintDocument {
             RemoteCurvedProgressIndicator(
-                progress = RemoteFloat.createNamedRemoteFloat(ProgressName, 0.999f),
+                progress = RemoteFloat.createNamedRemoteFloat(ProgressName, NearlyFullProgress),
                 modifier = RemoteModifier.fillMaxSize(),
                 startAngle = startAngle.rf,
                 sweepAngle = 360f.rf,
@@ -282,7 +282,7 @@ class RemoteCurvedProgressIndicatorUnitTest {
         painter.advanceTimeBy(SettledMillis)
         val closedMissingSamples = painter.countPinchSamplesNotIndicator(aroundDegrees = startAngle)
 
-        painter.setFloat(ProgressName, 0.99f)
+        painter.setFloat(ProgressName, JustShortOfFullProgress)
         painter.advanceTimeBy(SettledMillis)
 
         assertThat(closedMissingSamples).isEqualTo(0)
@@ -305,7 +305,7 @@ class RemoteCurvedProgressIndicatorUnitTest {
             )
         }
         painter.advanceTimeBy(SettledMillis)
-        painter.setFloat(ProgressName, 0.95f)
+        painter.setFloat(ProgressName, PartlyCountedDownProgress)
         painter.advanceTimeBy(SettledMillis)
 
         painter.setFloat(ProgressName, 1f)
@@ -333,10 +333,7 @@ class RemoteCurvedProgressIndicatorUnitTest {
         val touchingCapsMissingSamples =
             paintIndicator(progress = 1f, sweepAngle = NearlyFullSweepAngle)
                 .countPinchSamplesNotIndicator(aroundDegrees = startAngle)
-        // A step of 1/2000 is 0.18 degrees of the sweep, under a pixel along this ring, so that the
-        // step before progress 1 is within the merge.
-        val progressStep = 1f / 2000f
-        val progresses = (20 downTo 0).map { 1f - it * progressStep }
+        val progresses = (ProgressStepsBeforeFull downTo 0).map { 1f - it * ClosingProgressStep }
 
         val missingSamples = progresses.map { progress ->
             paintIndicator(progress = progress, sweepAngle = 360f)
@@ -462,5 +459,23 @@ class RemoteCurvedProgressIndicatorUnitTest {
 
         /** An angle clear of the anti-aliased edge of a round cap ending on a ring sample. */
         val EdgeMarginDegrees = arcDegrees(AntiAliasMarginPx, RingRadiusPx)
+
+        /** Short of full by far more than float rounding, so the ring is open at the start. */
+        const val JustShortOfFullProgress = 0.99f
+
+        /** Close enough to full that a collapsible dot would already have merged the caps. */
+        const val NearlyFullProgress = 0.999f
+
+        /** Partway back from full, to count down and return to full from. */
+        const val PartlyCountedDownProgress = 0.95f
+
+        /** A step of 1/this is 0.18 degrees of the sweep, under a pixel along this ring. */
+        const val ProgressStepsPerFullSweep = 2000f
+
+        /** The step before progress 1 is within the merge of the caps. */
+        const val ClosingProgressStep = 1f / ProgressStepsPerFullSweep
+
+        /** Steps up to progress 1 that the ring closes over. */
+        const val ProgressStepsBeforeFull = 20
     }
 }
