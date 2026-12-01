@@ -229,13 +229,13 @@ class RemoteCircularProgressIndicatorTest {
     ): PixelBounds {
         val pixels = pixelsWhere(predicate)
         assertThat(pixels).isNotEmpty()
-        val xs = pixels.map { it % width }
-        val ys = pixels.map { it / width }
+        val centers = pixels.map { pixelCenterPx(it) }
+        val xs = centers.map { it.x }
+        val ys = centers.map { it.y }
         return PixelBounds(
             pixelCount = pixels.size,
-            // Pixel centers are at +0.5.
-            centerX = (xs.min() + xs.max() + 1) / 2f,
-            centerY = (ys.min() + ys.max() + 1) / 2f,
+            centerX = (xs.min() + xs.max()) / 2f,
+            centerY = (ys.min() + ys.max()) / 2f,
             size = maxOf(xs.max() - xs.min(), ys.max() - ys.min()) + 1f,
         )
     }
