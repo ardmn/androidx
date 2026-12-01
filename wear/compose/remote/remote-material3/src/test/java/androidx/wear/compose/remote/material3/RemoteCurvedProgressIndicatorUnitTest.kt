@@ -30,10 +30,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/**
- * Pixel tests of the `sweepAngle` KDoc: a sweep of 360 degrees or more is a full ring at progress
- * 1f, and a shorter sweep keeps the indicator and its round caps inside it.
- */
 @Config(sdk = [35], qualifiers = "w1000dp-h500dp-mdpi")
 @RunWith(RobolectricTestRunner::class)
 class RemoteCurvedProgressIndicatorUnitTest {
@@ -49,10 +45,10 @@ class RemoteCurvedProgressIndicatorUnitTest {
             val dotCollapsible: Boolean = true,
             val reverseDirection: Boolean = false,
         )
-        for (case in
+        for (fullCircleCase in
             listOf(
                 FullCircleCase(startAngle = 270f),
-                FullCircleCase(startAngle = 297f, gapAngleDegrees = 0f),
+                FullCircleCase(startAngle = OffAxisStartAngle, gapAngleDegrees = 0f),
                 FullCircleCase(startAngle = 0f, reverseDirection = true),
                 FullCircleCase(startAngle = 135f, dotCollapsible = false),
                 FullCircleCase(startAngle = 270f, sweepAngle = 362f),
@@ -61,19 +57,19 @@ class RemoteCurvedProgressIndicatorUnitTest {
                 RemoteCurvedProgressIndicator(
                     progress = 1f.rf,
                     modifier = RemoteModifier.fillMaxSize(),
-                    startAngle = case.startAngle.rf,
-                    sweepAngle = case.sweepAngle.rf,
+                    startAngle = fullCircleCase.startAngle.rf,
+                    sweepAngle = fullCircleCase.sweepAngle.rf,
                     colors = testColors(),
                     strokeWidth = StrokeWidthDp.rdp,
                     padding = 0.rdp,
-                    gapAngleDegrees = case.gapAngleDegrees.rf,
-                    dotCollapsible = case.dotCollapsible.rb,
-                    reverseDirection = case.reverseDirection.rb,
+                    gapAngleDegrees = fullCircleCase.gapAngleDegrees.rf,
+                    dotCollapsible = fullCircleCase.dotCollapsible.rb,
+                    reverseDirection = fullCircleCase.reverseDirection.rb,
                 )
             }
 
-            assertWithMessage("$case").that(painter.countPixels(::isTrack)).isEqualTo(0)
-            assertWithMessage("$case")
+            assertWithMessage("$fullCircleCase").that(painter.countPixels(::isTrack)).isEqualTo(0)
+            assertWithMessage("$fullCircleCase")
                 .that(painter.countSamplesNotIndicatorOnRing(0f, 360f))
                 .isEqualTo(0)
         }
@@ -107,7 +103,6 @@ class RemoteCurvedProgressIndicatorUnitTest {
         assertThat(closedAgainMissingSamples).isEqualTo(0)
     }
 
-    /** Without the collapsible dot there is no outro slide, so the ring closes only at 1f. */
     @Test
     fun fullCircle_dotNotCollapsible_closesRingOnlyAtProgressOne() {
         val startAngle = 270f
@@ -134,10 +129,6 @@ class RemoteCurvedProgressIndicatorUnitTest {
         assertThat(oneMissingSamples).isEqualTo(0)
     }
 
-    /**
-     * A full circle too short for its gap and thickness stays under the min progress even at 1f, so
-     * its dot is drawn where an open arc draws it rather than moved to close a ring.
-     */
     @Test
     fun fullCircle_tooShortForGapAndThickness_drawsDotLikeOpenArc() {
         // A 30 px stroke on a ring of radius 4 px is about 430 degrees thick. Moving its start by
@@ -204,14 +195,14 @@ class RemoteCurvedProgressIndicatorUnitTest {
 
     @Test
     fun introOutroFullCircle_countingUpToOne_closesRingOnceSettled() {
-        // Stroke widths and paddings set the length of the intro and the outro, and so the eased
-        // progress, which must still reach 1 once its animations settle.
         data class IntroOutroCase(
             val strokeDp: Int,
             val paddingDp: Int,
             val gapAngleDegrees: Float = 0f,
         )
-        for (case in
+        // With the old sum e * intro + (1 - 2e) * bar + e * outro, the last three strokes and
+        // paddings settle 1 ulp under 1.
+        for (introOutroCase in
             listOf(
                 IntroOutroCase(strokeDp = 8, paddingDp = 0, gapAngleDegrees = GapAngleDegrees),
                 IntroOutroCase(strokeDp = 13, paddingDp = 3),
@@ -225,9 +216,9 @@ class RemoteCurvedProgressIndicatorUnitTest {
                     startAngle = 270f.rf,
                     sweepAngle = 360f.rf,
                     colors = testColors(),
-                    strokeWidth = case.strokeDp.rdp,
-                    padding = case.paddingDp.rdp,
-                    gapAngleDegrees = case.gapAngleDegrees.rf,
+                    strokeWidth = introOutroCase.strokeDp.rdp,
+                    padding = introOutroCase.paddingDp.rdp,
+                    gapAngleDegrees = introOutroCase.gapAngleDegrees.rf,
                 )
             }
             painter.advanceTimeBy(SettledMillis)
@@ -235,13 +226,14 @@ class RemoteCurvedProgressIndicatorUnitTest {
             painter.setFloat(ProgressName, 1f)
             painter.advanceTimeBy(SettledMillis)
 
-            val strokePx = case.strokeDp * PxPerDp
-            assertWithMessage("$case")
+            val strokePx = introOutroCase.strokeDp * PxPerDp
+            assertWithMessage("$introOutroCase")
                 .that(
                     painter.countRingSamplesNotIndicator(
                         fromDegrees = 0f,
                         toDegrees = 360f,
-                        radiusPx = ringRadiusPx(strokePx, paddingPx = case.paddingDp * PxPerDp),
+                        radiusPx =
+                            ringRadiusPx(strokePx, paddingPx = introOutroCase.paddingDp * PxPerDp),
                         strokeWidthPx = strokePx,
                     )
                 )
@@ -323,10 +315,6 @@ class RemoteCurvedProgressIndicatorUnitTest {
         assertThat(painter.countPixels(::isTrack)).isEqualTo(0)
     }
 
-    /**
-     * With a gap and a collapsible dot, the two ends merge before progress 1f rather than snapping
-     * closed at 1f, as [RemoteCircularProgressIndicator] closes its gap.
-     */
     @Test
     fun fullCircle_progressApproachingOne_closesPinchContinuously() {
         val startAngle = 270f
@@ -342,10 +330,8 @@ class RemoteCurvedProgressIndicatorUnitTest {
                 gapAngleDegrees = GapAngleDegrees.rf,
             )
         }
-        // An open arc just under 360 degrees at progress 1 draws two round caps that just touch at
-        // the start angle.
         val touchingCapsMissingSamples =
-            paintIndicator(progress = 1f, sweepAngle = 359.9f)
+            paintIndicator(progress = 1f, sweepAngle = NearlyFullSweepAngle)
                 .countPinchSamplesNotIndicator(aroundDegrees = startAngle)
         // A step of 1/2000 is 0.18 degrees of the sweep, under a pixel along this ring, so that the
         // step before progress 1 is within the merge.
@@ -360,7 +346,6 @@ class RemoteCurvedProgressIndicatorUnitTest {
         assertThat(touchingCapsMissingSamples).isGreaterThan(0)
         assertThat(missingSamples).isInOrder(Comparator.reverseOrder<Int>())
         assertThat(missingSamples.first()).isGreaterThan(0)
-        // A ring that snaps closed at progress 1 would still have touching caps here.
         assertThat(missingSamples[missingSamples.lastIndex - 1])
             .isLessThan(touchingCapsMissingSamples)
         assertThat(missingSamples.last()).isEqualTo(0)
@@ -426,10 +411,6 @@ class RemoteCurvedProgressIndicatorUnitTest {
         }
     }
 
-    /**
-     * Counts the samples not in the indicator color from [fromDegrees] to [toDegrees] on the ring
-     * of [StrokeWidthPx] and no padding.
-     */
     private fun DocumentPainterRule.DocumentPainter.countSamplesNotIndicatorOnRing(
         fromDegrees: Float,
         toDegrees: Float,
@@ -441,10 +422,7 @@ class RemoteCurvedProgressIndicatorUnitTest {
             strokeWidthPx = StrokeWidthPx,
         )
 
-    /**
-     * Counts the samples not in the indicator color on the ring of [StrokeWidthPx] and no padding,
-     * within two stroke widths of [aroundDegrees], which covers both round caps meeting there.
-     */
+    /** Within two stroke widths of [aroundDegrees], which covers both round caps meeting there. */
     private fun DocumentPainterRule.DocumentPainter.countPinchSamplesNotIndicator(
         aroundDegrees: Float
     ): Int {
@@ -455,7 +433,6 @@ class RemoteCurvedProgressIndicatorUnitTest {
         )
     }
 
-    /** Whether the middle of the stroke of the default ring at [degrees] is the indicator. */
     private fun DocumentPainterRule.DocumentPainter.isIndicatorOnRing(degrees: Float): Boolean =
         isIndicator(colorOnCircle(degrees, RingRadiusPx))
 
@@ -468,17 +445,16 @@ class RemoteCurvedProgressIndicatorUnitTest {
         const val GapAngleDegrees = 2f
         /** Under a pixel, and well under the move of a dot whose start is shifted. */
         const val CentroidTolerancePx = 0.5f
-        /**
-         * Several times the settling time of the progress animations, so that the tests don't
-         * depend on their exact springs.
-         */
+        /** Several times the settling time of the progress animations. */
         const val SettledMillis = 3000L
         const val ProgressName = "progress"
 
-        /**
-         * The radius of the middle of the stroke, inset by the [paddingPx] from the edge of the
-         * canvas, as the `padding` KDoc states.
-         */
+        /** Just under 360, so the two round caps only touch at the start angle. */
+        const val NearlyFullSweepAngle = 359.9f
+
+        /** On no axis or diagonal, so that the ends of the ring meet across pixels at a slant. */
+        const val OffAxisStartAngle = 297f
+
         fun ringRadiusPx(strokeWidthPx: Float, paddingPx: Float = 0f): Float =
             (CanvasSizePx - strokeWidthPx) / 2f - paddingPx
 

@@ -219,7 +219,6 @@ class RemoteCircularProgressIndicatorTest {
         }
     }
 
-    /** Returns the color in the middle of the stroke at [degrees]. */
     private fun DocumentPainterRule.DocumentPainter.ringColorAt(degrees: Float): Color =
         colorOnCircle(degrees, radiusPx = (CanvasSizePx - StrokeWidthPx) / 2f)
 
