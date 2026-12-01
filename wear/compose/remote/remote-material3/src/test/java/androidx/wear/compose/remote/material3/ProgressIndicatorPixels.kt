@@ -27,25 +27,12 @@ import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.sin
 
-/**
- * The farthest a point can be from a corner of the pixel that contains it is sqrt(2), about 1.41
- * px. So a point at least this far inside a shape lies in a pixel that the shape covers fully, and
- * a point this far outside lies in a pixel that the shape doesn't touch, whatever the anti-aliasing
- * of the shape's edge.
- */
+/** More than sqrt(2) px, so a sample this far inside a shape is in a fully covered pixel. */
 internal const val AntiAliasMarginPx = 1.5f
 
-/**
- * The spacing of the samples of [countRingSamplesNotIndicator] on the circle it samples. Half a
- * pixel, so that consecutive samples within the sampled depth of the stroke stay under a pixel
- * apart and no pixel there is skipped.
- */
+/** Spacing between ring samples: half a pixel, so that no pixel of the stroke is skipped. */
 internal const val RingSampleSpacingPx = 0.5f
 
-/**
- * Progress indicator colors whose indicator and track are told apart by [isIndicator] and
- * [isTrack]: a red indicator and a blue track.
- */
 @Composable
 @RemoteComposable
 internal fun testColors(): RemoteProgressIndicatorColors =
@@ -54,25 +41,16 @@ internal fun testColors(): RemoteProgressIndicatorColors =
         trackColor = Color.Blue.rc,
     )
 
-/**
- * Whether [color] reads as the red indicator color of [testColors]: red above half and blue below
- * half. Alpha is not checked.
- */
 internal fun isIndicator(color: Color): Boolean = color.red > 0.5f && color.blue < 0.5f
 
-/**
- * Whether [color] reads as the blue track color of [testColors]: blue above half and red below
- * half. Alpha is not checked.
- */
 internal fun isTrack(color: Color): Boolean = color.blue > 0.5f && color.red < 0.5f
 
-/** Converts the length [px] along a circle of [radiusPx] into the angle it spans, in degrees. */
 internal fun arcDegrees(px: Float, radiusPx: Float): Float =
     Math.toDegrees(px / radiusPx.toDouble()).toFloat()
 
 /**
- * Returns the color of the pixel that contains the point at [degrees], clockwise from 3 o'clock, on
- * the circle of [radiusPx] around the center of the painted canvas.
+ * Returns the color of the pixel containing the point at [degrees], clockwise from 3 o'clock, on a
+ * circle around the canvas center.
  */
 internal fun DocumentPainterRule.DocumentPainter.colorOnCircle(
     degrees: Float,
@@ -88,10 +66,7 @@ internal fun DocumentPainterRule.DocumentPainter.colorOnCircle(
 }
 
 /**
- * Returns how many points of a ring are not drawn in the indicator color. The ring is centered on
- * the canvas, with a stroke of [strokeWidthPx] centered on the circle of [radiusPx]. It is sampled
- * from [fromDegrees] to [toDegrees], and across the stroke at least [antiAliasMarginPx] inside its
- * edges, every [sampleSpacingPx] in both directions.
+ * Counts ring samples not in the indicator color, kept [antiAliasMarginPx] inside the stroke edges.
  */
 internal fun DocumentPainterRule.DocumentPainter.countRingSamplesNotIndicator(
     fromDegrees: Float,
@@ -101,8 +76,8 @@ internal fun DocumentPainterRule.DocumentPainter.countRingSamplesNotIndicator(
     antiAliasMarginPx: Float = AntiAliasMarginPx,
     sampleSpacingPx: Float = RingSampleSpacingPx,
 ): Int =
-    countRingSamplesNotMatching(
-        isExpectedColor = ::isIndicator,
+    countRingSamplesMatching(
+        isColor = { !isIndicator(it) },
         fromDegrees = fromDegrees,
         toDegrees = toDegrees,
         radiusPx = radiusPx,
@@ -112,11 +87,11 @@ internal fun DocumentPainterRule.DocumentPainter.countRingSamplesNotIndicator(
     )
 
 /**
- * Returns how many points of a ring are not drawn in a color matching [isExpectedColor], sampled as
- * [countRingSamplesNotIndicator] samples them.
+ * Counts ring samples whose color matches [isColor], kept [antiAliasMarginPx] inside the stroke
+ * edges.
  */
-internal fun DocumentPainterRule.DocumentPainter.countRingSamplesNotMatching(
-    isExpectedColor: (Color) -> Boolean,
+internal fun DocumentPainterRule.DocumentPainter.countRingSamplesMatching(
+    isColor: (Color) -> Boolean,
     fromDegrees: Float,
     toDegrees: Float,
     radiusPx: Float,
@@ -132,35 +107,33 @@ internal fun DocumentPainterRule.DocumentPainter.countRingSamplesNotMatching(
     val radialSteps = floor(halfDepthPx / sampleSpacingPx).toInt()
     val sampleRadiiPx = (-radialSteps..radialSteps).map { radiusPx + it * sampleSpacingPx }
     val angleStepDegrees = arcDegrees(px = sampleSpacingPx, radiusPx = radiusPx)
-    // Rounded up, so that the last sample is at toDegrees.
     val angleSteps = ceil((toDegrees - fromDegrees) / angleStepDegrees).toInt()
     val sampleDegrees =
         (0..angleSteps).map { minOf(fromDegrees + it * angleStepDegrees, toDegrees) }
 
     val samples = sampleDegrees.flatMap { degrees -> sampleRadiiPx.map { degrees to it } }
     return samples.count { (degrees, sampleRadiusPx) ->
-        !isExpectedColor(colorOnCircle(degrees = degrees, radiusPx = sampleRadiusPx))
+        isColor(colorOnCircle(degrees = degrees, radiusPx = sampleRadiusPx))
     }
 }
 
-/** Returns the center of [pixel], an index as returned by `pixelsWhere`, in canvas pixels. */
-internal fun DocumentPainterRule.DocumentPainter.pixelCenterPx(pixel: Int): Offset =
+/** Returns the center of the pixel at [pixelIndex], in canvas pixels. */
+internal fun DocumentPainterRule.DocumentPainter.pixelCenterPx(pixelIndex: Int): Offset =
     Offset(
-        x = pixel % width + PixelCenterOffsetPx,
-        y = pixel / width + PixelCenterOffsetPx,
+        x = pixelIndex % width + PixelCenterOffsetPx,
+        y = pixelIndex / width + PixelCenterOffsetPx,
     )
 
 /**
- * Returns the angle of the center of [pixel], clockwise from 3 o'clock around the center of the
- * painted canvas, in degrees from -180 to 180. [pixel] is an index as returned by `pixelsWhere`.
+ * Returns the angle of the center of the pixel at [pixelIndex], clockwise from 3 o'clock, from -180
+ * to 180 degrees.
  */
-internal fun DocumentPainterRule.DocumentPainter.degreesOfPixel(pixel: Int): Float {
-    val center = pixelCenterPx(pixel)
+internal fun DocumentPainterRule.DocumentPainter.degreesOfPixel(pixelIndex: Int): Float {
+    val center = pixelCenterPx(pixelIndex)
     return Math.toDegrees(
             atan2(y = (center.y - height / 2f).toDouble(), x = (center.x - width / 2f).toDouble())
         )
         .toFloat()
 }
 
-/** The offset from the corner of a pixel to its center. */
 private const val PixelCenterOffsetPx = 0.5f
