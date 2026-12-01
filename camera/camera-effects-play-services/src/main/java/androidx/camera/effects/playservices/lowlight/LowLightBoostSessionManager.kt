@@ -23,6 +23,7 @@ import android.os.Handler
 import android.os.SystemClock
 import android.util.Size
 import android.view.Surface
+import androidx.annotation.IntRange
 import androidx.annotation.RequiresApi
 import androidx.annotation.VisibleForTesting
 import androidx.annotation.WorkerThread
@@ -32,6 +33,7 @@ import androidx.camera.core.impl.CameraCaptureCallback
 import androidx.camera.core.impl.CameraCaptureResult
 import androidx.camera.core.impl.CameraInfoInternal
 import androidx.camera.core.processing.OpenGlRenderer
+import androidx.concurrent.futures.CallbackToFutureAdapter
 import com.google.android.gms.cameralowlight.LowLightBoostSession
 import com.google.android.gms.cameralowlight.SceneDetectorCallback
 import java.util.concurrent.Executor
@@ -59,11 +61,13 @@ import java.util.concurrent.Executor
  * The manager owns [renderPipeline], which is shared with the collaborators:
  * - [InputSurfaceProvider] replaces the input bridge resources for each [SurfaceRequest], and binds
  *   the camera surface of a reusable session to the new input renderer.
- * - [LowLightBoostSessionCreator] prepares the output bridge for each session it creates.
+ * - [LowLightBoostSessionCreator] prepares the output bridge for each session it creates and owns
+ *   delayed cleanup of detached output-bridge resources across session releases and aborted
+ *   creations (detaching the output bridge if an uninstalled session was still using it).
  * - [LowLightBoostFrameRouter] renders frames, and binds the session camera surface to the input
  *   bridge if it isn't bound.
  * - The manager binds the camera surface of a created or reused session, detaches the output bridge
- *   when it releases a session, and releases both bridges on teardown.
+ *   and releases the session on active teardown, and releases both bridges on full teardown.
  *
  * Google Play Services allows only one Low Light Boost session at a time, so the session is shared
  * by all [PlayServicesLowLightBoostSurfaceProcessor] instances. Binding Low Light Boost to more
@@ -81,6 +85,7 @@ internal class LowLightBoostSessionManager(
     internal val glExecutor: Executor,
     private val glHandler: Handler,
     rendererFactory: () -> OpenGlRenderer = { ContextAwareOpenGlRenderer() },
+    jpegWriter: (Surface, ByteArray) -> Boolean = LowLightBoostRenderPipeline.DEFAULT_JPEG_WRITER,
 ) {
     internal val renderPipeline =
         LowLightBoostRenderPipeline(
@@ -88,6 +93,7 @@ internal class LowLightBoostSessionManager(
             rendererFactory = rendererFactory,
             onInputFrameAvailable = ::onInputBridgeFrameAvailable,
             onOutputFrameAvailable = ::onOutputBridgeFrameAvailable,
+            jpegWriter = jpegWriter,
         )
 
     private val blockingCalls = BlockingCallTracker()
@@ -182,7 +188,7 @@ internal class LowLightBoostSessionManager(
             ) {
                 val totalCaptureResult =
                     cameraCaptureResult.captureResult as? TotalCaptureResult ?: return
-                processCaptureResult(totalCaptureResult)
+                processCaptureResult(totalCaptureResult, cameraCaptureResult.timestamp)
             }
         }
 
@@ -218,8 +224,10 @@ internal class LowLightBoostSessionManager(
      * [PlayServicesLowLightBoostSurfaceProcessor.isLowLightBoostEnabled]. When enabled, resets the
      * recovery throttling, the recovery cap and the failed-creation flag, so a session can be
      * created again, and reports the unrecoverable error of the current [SurfaceRequest] again, if
-     * any. Updates the processor's [LowLightBoostStateSnapshot] and the session. The output
-     * switches between boosted and passthrough frames with the next frames.
+     * any. Updates the processor's [LowLightBoostStateSnapshot] and the session. When enabled and
+     * no session exists, validates the stream and starts a session creation if a downstream output
+     * is registered. The output switches between boosted and passthrough frames with the next
+     * frames.
      *
      * If another processor owns the session, or no processor does, [processor] reports
      * [LowLightBoostStateSnapshot.OFF], since it isn't processing a camera stream. So does an
@@ -238,6 +246,7 @@ internal class LowLightBoostSessionManager(
             return
         }
         if (!enabled) {
+            lastBoostStrength = null
             processor.postState(LowLightBoostStateSnapshot.OFF)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 activeSession?.let { session ->
@@ -286,7 +295,12 @@ internal class LowLightBoostSessionManager(
         } else {
             processor.postState(LowLightBoostStateSnapshot.OFF)
         }
-        triggerAutoRecoveryIfNeeded(processor)
+        // Start a validated creation once an output can show boosted frames without consuming a
+        // background recovery attempt; otherwise the next onOutputSurface() or camera frame
+        // triggers it.
+        if (!renderPipeline.isOutputSurfacesEmpty()) {
+            startSessionCreation(processor)
+        }
     }
 
     /**
@@ -334,18 +348,26 @@ internal class LowLightBoostSessionManager(
             unrecoverableErrorForCurrentStream = null
             allowNewCreationRound()
         }
+        val previousSurfaceRequest = currentSurfaceRequest
         currentSurfaceRequest = surfaceRequest
         currentRequestStream = stream
         // The camera timestamps of a new stream may not follow the previous ones.
         frameRouter.resetCameraStreamTimestamps()
         previousOwnerState = null
         val previousProcessor = currentProcessor
+        currentProcessor = processor
         if (previousProcessor != null && previousProcessor !== processor) {
             // The previous processor no longer owns the session.
             previousOwnerState = previousProcessor.lastPostedState
             previousProcessor.postState(LowLightBoostStateSnapshot.OFF)
+            renderPipeline.failAllPendingSnapshots(
+                Exception("Failed to snapshot: processor replaced.")
+            )
+        } else if (previousSurfaceRequest != null && previousSurfaceRequest !== surfaceRequest) {
+            renderPipeline.failAllPendingSnapshots(
+                Exception("Failed to snapshot: camera stream replaced.")
+            )
         }
-        currentProcessor = processor
         updateRegisteredCameraInfo(cameraInfoInternal)
     }
 
@@ -376,20 +398,27 @@ internal class LowLightBoostSessionManager(
         }
     }
 
-    /** Forwards [result] to the active [LowLightBoostSession] if one exists. */
+    /**
+     * Routes [result] to the active [LowLightBoostSession] via [frameRouter] when one exists and
+     * Low Light Boost is enabled.
+     */
     @WorkerThread
-    private fun processCaptureResult(result: TotalCaptureResult) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+    private fun processCaptureResult(result: TotalCaptureResult, sensorTimestampNs: Long?) {
+        if (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+                currentProcessor?.isLowLightBoostEnabled != true
+        ) {
             return
         }
         val session = activeSession ?: return
-        runSessionCall(session, "processCaptureResult") { it.processCaptureResult(result) }
+        frameRouter.onCaptureResult(session, result, sensorTimestampNs)
     }
 
     /**
-     * Provides a new input [Surface] to [surfaceRequest] (see [InputSurfaceProvider]), and either
-     * reuses a warm [LowLightBoostSession] or initiates a new session for [resolution] and
-     * [cameraId].
+     * Provides a new input [Surface] to [surfaceRequest] (see [InputSurfaceProvider]), and when Low
+     * Light Boost is enabled either reuses a warm [LowLightBoostSession] or initiates a new session
+     * for [resolution] and [cameraId]. When disabled, keeps passthrough rendering and defers
+     * session creation until enabled.
      */
     @WorkerThread
     internal fun provideInputSurfaceAndPrepareSession(
@@ -485,29 +514,11 @@ internal class LowLightBoostSessionManager(
             }
             releaseDetachedSessionState(detachSessionState())
         }
-        val creationId = beginSessionCreation(target)
-
-        // Step 4: Validate the resolution and the cached device/camera support before making any
-        // Google Play Services IPC calls. The creator prepares the boosted output OpenGL bridge.
-        val unsupportedReason = LowLightBoostSupport.unsupportedReasonOrNull(resolution, cameraId)
-        if (unsupportedReason != null) {
-            failCurrentRequest(processor, unsupportedReason.error, unsupportedReason.logMessage)
+        if (!processor.isLowLightBoostEnabled) {
+            processor.postState(LowLightBoostStateSnapshot.OFF)
             return
         }
-
-        // Step 5: Initiate module check and session creation.
-        val client = processor.client
-        if (client == null) {
-            failCurrentRequest(
-                processor = processor,
-                error =
-                    processor.clientInitializationError
-                        ?: IllegalStateException("LowLightBoostClient is null"),
-                logMessage = "LowLightBoostClient is null; falling back to passthrough mode.",
-            )
-            return
-        }
-        sessionCreator.checkModuleAndCreateSession(creationId, client, target)
+        startSessionCreation(processor)
     }
 
     /**
@@ -520,6 +531,9 @@ internal class LowLightBoostSessionManager(
             currentSurfaceRequest = null
             currentRequestStream = null
             updateRegisteredCameraInfo(null)
+            renderPipeline.failAllPendingSnapshots(
+                Exception("Failed to snapshot: camera stream closed.")
+            )
         }
         scheduleSessionReleaseIfIdle()
     }
@@ -575,6 +589,9 @@ internal class LowLightBoostSessionManager(
                 target.cameraId,
         )
         renderPipeline.bindSessionCameraSurfaceToInputBridge(camSurface)
+        if (!isEnabled) {
+            lastBoostStrength = null
+        }
         processor.postState(
             if (isEnabled) {
                 stateForBoostStrength(lastBoostStrength)
@@ -642,15 +659,13 @@ internal class LowLightBoostSessionManager(
             }
         )
         val sceneCallback = SceneDetectorCallback { _, boostStrength ->
-            // Ignore late callbacks from a session that is no longer active.
-            if (activeSession !== createdSession) {
+            // Ignore late callbacks from a session that is no longer active or while disabled.
+            val proc = currentProcessor
+            if (activeSession !== createdSession || proc == null || !proc.isLowLightBoostEnabled) {
                 return@SceneDetectorCallback
             }
             lastBoostStrength = boostStrength
-            val proc = currentProcessor
-            if (proc != null && proc.isLowLightBoostEnabled) {
-                proc.postState(stateForBoostStrength(boostStrength))
-            }
+            proc.postState(stateForBoostStrength(boostStrength))
         }
         try {
             blockingCalls.call {
@@ -776,6 +791,9 @@ internal class LowLightBoostSessionManager(
         override val activeSession: LowLightBoostSession?
             get() = this@LowLightBoostSessionManager.activeSession
 
+        override val boostStrength: Float?
+            get() = lastBoostStrength
+
         override fun isBoostEnabled(): Boolean = currentProcessor?.isLowLightBoostEnabled ?: false
 
         @RequiresApi(Build.VERSION_CODES.R)
@@ -793,6 +811,14 @@ internal class LowLightBoostSessionManager(
         @RequiresApi(Build.VERSION_CODES.R)
         override fun onSessionNeeded() {
             currentProcessor?.let { triggerAutoRecoveryIfNeeded(it) }
+        }
+
+        @RequiresApi(Build.VERSION_CODES.R)
+        override fun forwardCaptureResult(
+            session: LowLightBoostSession,
+            result: TotalCaptureResult,
+        ) {
+            runSessionCall(session, "processCaptureResult") { it.processCaptureResult(result) }
         }
     }
 
@@ -835,7 +861,8 @@ internal class LowLightBoostSessionManager(
      * unrecoverable error occurred for the current [SurfaceRequest], the last session creation
      * didn't fail after all retries, and [SessionRecoveryPolicy.canAttemptRecovery] allows it.
      *
-     * Each recovery is one session creation with its own retries.
+     * Each recovery is one session creation with its own retries, and may report stream validation
+     * or lazy client initialization errors through [failCurrentRequest].
      */
     @WorkerThread
     internal fun triggerAutoRecoveryIfNeeded(processor: PlayServicesLowLightBoostSurfaceProcessor) {
@@ -846,6 +873,42 @@ internal class LowLightBoostSessionManager(
         ) {
             return
         }
+        // Without an output, nothing would show the boosted frames, e.g. after the session was
+        // released because the output was removed.
+        if (renderPipeline.isOutputSurfacesEmpty()) {
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (!recoveryPolicy.canAttemptRecovery(now)) {
+            return
+        }
+        startSessionCreation(processor) { target ->
+            // Record recovery attempt before creation begins so synchronous settlements respect the
+            // interval throttle and attempt cap.
+            recoveryPolicy.onRecoveryAttempted(now)
+            Logger.i(
+                TAG,
+                "Triggering background Low Light Boost session recovery for " +
+                    "${target.resolution}, camera ${target.cameraId}",
+            )
+        }
+    }
+
+    /**
+     * Starts creating a [LowLightBoostSession] for [processor] if it owns the current
+     * [SurfaceRequest], Low Light Boost is enabled, no unrecoverable or failed attempt blocks this
+     * stream, and stream validation and client initialization succeed. Invokes [onBeforeCreate]
+     * after validation succeeds and immediately before starting session creation.
+     */
+    @WorkerThread
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun startSessionCreation(
+        processor: PlayServicesLowLightBoostSurfaceProcessor,
+        onBeforeCreate: (SessionTarget) -> Unit = {},
+    ) {
+        if (processor !== currentProcessor || !processor.isLowLightBoostEnabled) {
+            return
+        }
         if (
             sessionState !is SessionState.Idle ||
                 unrecoverableErrorForCurrentStream != null ||
@@ -853,25 +916,55 @@ internal class LowLightBoostSessionManager(
         ) {
             return
         }
-        // Without a SurfaceRequest or an output, nothing would show the boosted frames, e.g. after
-        // the session was released because the output was removed.
-        if (currentSurfaceRequest == null || renderPipeline.isOutputSurfacesEmpty()) {
+        if (currentSurfaceRequest == null) {
             return
         }
         val target = currentRequestStream ?: return
-        val now = SystemClock.elapsedRealtime()
-        if (!recoveryPolicy.canAttemptRecovery(now)) {
+
+        // Validate the resolution and cached device/camera support before consuming a recovery
+        // attempt or making any Google Play Services IPC calls.
+        val unsupportedReason =
+            LowLightBoostSupport.unsupportedReasonOrNull(target.resolution, target.cameraId)
+        if (unsupportedReason != null) {
+            failCurrentRequest(processor, unsupportedReason.error, unsupportedReason.logMessage)
             return
         }
-        val client = processor.client ?: return
-        recoveryPolicy.onRecoveryAttempted(now)
+        val client = processor.client
+        if (client == null) {
+            failCurrentRequest(
+                processor = processor,
+                error =
+                    processor.clientInitializationError
+                        ?: IllegalStateException("LowLightBoostClient is null"),
+                logMessage = "LowLightBoostClient is null; falling back to passthrough mode.",
+            )
+            return
+        }
         val creationId = beginSessionCreation(target)
-        Logger.i(
-            TAG,
-            "Triggering background Low Light Boost session recovery for " +
-                "${target.resolution}, camera ${target.cameraId}",
-        )
+        onBeforeCreate(target)
         sessionCreator.checkModuleAndCreateSession(creationId, client, target)
+    }
+
+    /**
+     * Queues a JPEG snapshot request on [renderPipeline] if [processor] owns the active stream and
+     * its OpenGL input bridge is initialized; otherwise fails [completer] immediately.
+     */
+    @WorkerThread
+    internal fun enqueueSnapshot(
+        processor: PlayServicesLowLightBoostSurfaceProcessor,
+        @IntRange(from = 0, to = 100) jpegQuality: Int,
+        @IntRange(from = 0, to = 359) rotationDegrees: Int,
+        completer: CallbackToFutureAdapter.Completer<Void>,
+    ) {
+        if (
+            processor !== currentProcessor ||
+                currentSurfaceRequest == null ||
+                !renderPipeline.inputBridge.isValid()
+        ) {
+            completer.setException(Exception("Failed to snapshot: pipeline is not ready."))
+            return
+        }
+        renderPipeline.enqueueSnapshot(jpegQuality, rotationDegrees, completer)
     }
 
     // Idle release and teardown.
@@ -969,9 +1062,6 @@ internal class LowLightBoostSessionManager(
                 sessionToRelease = (state as? SessionState.Active)?.session,
                 wasCreating = state is SessionState.Creating,
             )
-        if (state !is SessionState.Idle) {
-            sessionCreator.onSessionReleased()
-        }
         isModuleInstalling = false
         sessionState = SessionState.Idle
         lastBoostStrength = null
@@ -980,6 +1070,8 @@ internal class LowLightBoostSessionManager(
 
     /**
      * Releases the session and the boosted OpenGL resources detached by [detachSessionState].
+     * Detached resources of a released session or aborted creation are drained and released after
+     * [LowLightBoostSessionCreator] cleans up.
      *
      * @return true if a session was released.
      */
@@ -999,11 +1091,10 @@ internal class LowLightBoostSessionManager(
                 Logger.w(TAG, "Error releasing LowLightBoostSession", e)
             }
         }
-        if (state.wasCreating) {
-            sessionCreator.releaseAfterCleanupDelay(detachedOutputResources)
-        } else {
-            detachedOutputResources.release()
+        if (state.sessionToRelease != null || state.wasCreating) {
+            sessionCreator.onSessionReleased()
         }
+        sessionCreator.releaseAfterCleanupDelay(detachedOutputResources)
         return state.sessionToRelease != null
     }
 
@@ -1020,8 +1111,9 @@ internal class LowLightBoostSessionManager(
         releaseDetachedSessionState(detachSessionState())
 
     /**
-     * Destroys the active [LowLightBoostSession], unregisters [sessionCaptureCallback], and
-     * releases both OpenGL bridges.
+     * Destroys the active [LowLightBoostSession], unregisters [sessionCaptureCallback], detaches
+     * any active [LowLightBoostRenderPipeline.outputBridge] resources for drained delayed cleanup
+     * via [LowLightBoostSessionCreator.releaseAfterCleanupDelay], and releases both OpenGL bridges.
      *
      * @return true if an active [LowLightBoostSession] was released.
      */

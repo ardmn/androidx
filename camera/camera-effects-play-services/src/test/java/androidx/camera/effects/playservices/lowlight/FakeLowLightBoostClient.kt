@@ -47,6 +47,9 @@ internal class FakeLowLightBoostClient : LowLightBoostClient {
     /** If set, [createSession] throws this error synchronously instead of returning a task. */
     var createSessionThrowable: RuntimeException? = null
 
+    /** Optional override for the [Task] returned by [createSession]. */
+    var createSessionTask: (() -> Task<LowLightBoostSession>)? = null
+
     /** Called by each [createSession] call after it is recorded, e.g. to make it take time. */
     var onCreateSession: () -> Unit = {}
 
@@ -54,6 +57,9 @@ internal class FakeLowLightBoostClient : LowLightBoostClient {
         private set
 
     var cameraSupportedCount = 0
+        private set
+
+    var isModuleInstalledCount = 0
         private set
 
     /** The callback of each [createSession] call, in order. */
@@ -81,7 +87,10 @@ internal class FakeLowLightBoostClient : LowLightBoostClient {
         return cameraSupportedTask(cameraId)
     }
 
-    override fun isModuleInstalled(): Task<Boolean> = moduleInstalledTask()
+    override fun isModuleInstalled(): Task<Boolean> {
+        isModuleInstalledCount++
+        return moduleInstalledTask()
+    }
 
     override fun installModule(
         callback: LowLightBoostClient.InstallStatusCallback?
@@ -104,6 +113,9 @@ internal class FakeLowLightBoostClient : LowLightBoostClient {
         createSessionResults.add(source)
         createSessionError?.let {
             return Tasks.forException(it)
+        }
+        createSessionTask?.let {
+            return it()
         }
         return source.task
     }

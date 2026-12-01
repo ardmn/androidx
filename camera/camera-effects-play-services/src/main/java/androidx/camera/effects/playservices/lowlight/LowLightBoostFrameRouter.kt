@@ -16,8 +16,10 @@
 
 package androidx.camera.effects.playservices.lowlight
 
+import android.hardware.camera2.TotalCaptureResult
 import android.os.Build
 import android.os.SystemClock
+import android.view.Surface
 import androidx.annotation.RequiresApi
 import androidx.annotation.WorkerThread
 import androidx.camera.core.Logger
@@ -27,7 +29,9 @@ import java.util.concurrent.TimeUnit
 /**
  * Routes the frames of [renderPipeline]: sends camera frames to the active Low Light Boost
  * session's camera surface while Low Light Boost is enabled, and renders passthrough frames to the
- * output until the first boosted frame arrives, then boosted frames.
+ * output until the first boosted frame arrives (or temporarily via soft fallback while boosted
+ * output stalls), then boosted frames. During sustained bright scenes, delegates to
+ * [BrightSceneBypass] to render 1-pass passthrough while probing the session at 5 Hz.
  *
  * It keeps the frame timing state. It reports to [host] when the camera stream resumes after a
  * pause, when the session can't be used anymore, e.g. because it stopped producing boosted frames,
@@ -64,6 +68,13 @@ internal class LowLightBoostFrameRouter(
 
         /** Called for a camera frame while Low Light Boost is enabled but no session is active. */
         @RequiresApi(Build.VERSION_CODES.R) fun onSessionNeeded()
+
+        /** The latest reported boost strength for the active session, or null if unknown. */
+        val boostStrength: Float?
+
+        /** Forwards [result] to [session] via [LowLightBoostSession.processCaptureResult]. */
+        @RequiresApi(Build.VERSION_CODES.R)
+        fun forwardCaptureResult(session: LowLightBoostSession, result: TotalCaptureResult)
     }
 
     // The session that camera frames are being sent to, or null in passthrough mode.
@@ -80,37 +91,65 @@ internal class LowLightBoostFrameRouter(
     // When the latest input frame was handled.
     private var lastInputFrameElapsedMs = 0L
 
-    // When the first and the latest boosted frames of boostFeedSession arrived, or 0 if none.
-    private var firstBoostedFrameTimeMs = 0L
-
+    // When the latest boosted frame of boostFeedSession arrived, or 0 if none.
     private var lastBoostedFrameTimeMs = 0L
 
-    // Whether the output shows boosted frames. Until the first boosted frame arrives, the output
-    // keeps showing passthrough frames.
+    // When the output most recently switched from passthrough to boosted frames, so catch-up
+    // timestamp filtering applies across soft passthrough fallbacks too.
+    private var boostedOutputSwitchTimeMs = 0L
+
+    // Input frames fed to the session since the last boosted output frame.
+    private var unansweredInputFrames = 0
+
+    // Whether the output shows boosted frames. Until the first boosted frame arrives, during a
+    // temporary boosted output stall, or during bright-scene bypass, the output shows passthrough.
     private var isShowingBoostedFrames = false
 
     private var lastPassthroughTimestampNs = Long.MIN_VALUE
 
+    private val brightBypass = BrightSceneBypass()
+
     /** Forgets the latest camera timestamp, since the timestamps of a new stream may not follow. */
     internal fun resetCameraStreamTimestamps() {
         lastInputFrameTimestampNs = NO_TIMESTAMP
+        brightBypass.resetForNewStream()
     }
 
     /** Called when the session is released, so camera frames are no longer sent to it. */
     internal fun onSessionReleased() {
         boostFeedSession = null
+        brightBypass.onSessionReleased()
+    }
+
+    /**
+     * Routes a capture metadata [result] with [sensorTimestampNs] to [session], either forwarding
+     * immediately or matching against 5 Hz probe frames during bright-scene bypass.
+     */
+    @RequiresApi(Build.VERSION_CODES.R)
+    internal fun onCaptureResult(
+        session: LowLightBoostSession,
+        result: TotalCaptureResult,
+        sensorTimestampNs: Long?,
+    ) {
+        brightBypass.onCaptureResult(sensorTimestampNs, result, host.boostStrength)?.let {
+            forwardedResult ->
+            host.forwardCaptureResult(session, forwardedResult)
+        }
     }
 
     /**
      * Frame callback invoked when a camera frame arrives on
      * [LowLightBoostRenderPipeline.inputBridge]. Sends the frame to the Low Light Boost session's
-     * camera surface when Low Light Boost is active. Otherwise, or until the first boosted frame
-     * arrives, renders it directly to the downstream output, and reports that a session is needed
-     * if Low Light Boost is enabled.
+     * camera surface when Low Light Boost is active (or probes at 5 Hz during bright-scene bypass),
+     * renders passthrough frames to the output until boosted frames arrive, during soft stall
+     * fallback, or during bright-scene bypass, or reports that a session is needed if Low Light
+     * Boost is enabled.
      *
-     * If the session stops producing boosted frames while camera frames are sent to it (see
-     * [BOOSTED_FRAME_TIMEOUT_MS]), it is reported as unusable, so the output falls back to
-     * passthrough frames instead of freezing.
+     * If rendering into the session's camera surface fails, it falls back immediately to
+     * passthrough and reports the session as unusable. If boosted output temporarily stalls before
+     * reaching [BOOSTED_FRAME_TIMEOUT_MS] (see [shouldFallbackToPassthrough]), it temporarily falls
+     * back to passthrough; if the stall persists past [BOOSTED_FRAME_TIMEOUT_MS], the session is
+     * reported as unusable.
      */
     internal fun onInputFrameAvailable(timestampNs: Long, textureTransform: FloatArray) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -152,7 +191,14 @@ internal class LowLightBoostFrameRouter(
         return unblockedMs > MAX_FEED_GAP_MS
     }
 
-    /** Handles a camera frame on API level 30 and higher. See [onInputFrameAvailable]. */
+    /**
+     * Handles a camera frame on API level 30 and higher. See [onInputFrameAvailable].
+     *
+     * Camera frames are rendered directly into the active session's camera surface on
+     * `CameraX-LLB-GL`, relying on Google Play Services consuming buffers asynchronously while
+     * using `eglSwapBuffers` validation to fail fast on abandoned surfaces and
+     * [shouldFallbackToPassthrough] to fall back quickly on boosted-output stalls.
+     */
     @RequiresApi(Build.VERSION_CODES.R)
     private fun handleInputFrame(timestampNs: Long, textureTransform: FloatArray) {
         val now = SystemClock.elapsedRealtime()
@@ -168,24 +214,44 @@ internal class LowLightBoostFrameRouter(
                 // show passthrough frames until then.
                 boostFeedSession = session
                 boostFeedStartTimeMs = now
-                firstBoostedFrameTimeMs = 0L
+                boostedOutputSwitchTimeMs = 0L
                 lastBoostedFrameTimeMs = 0L
+                unansweredInputFrames = 0
+                isShowingBoostedFrames = false
+                brightBypass.exit()
+            }
+            val frameTsUs = brightBypass.recordInputTimestamp(timestampNs)
+            if (brightBypass.shouldBypass(now, isShowingBoostedFrames, host.boostStrength)) {
+                handleBrightBypassFrame(
+                    session,
+                    camSurface,
+                    timestampNs,
+                    frameTsUs,
+                    textureTransform,
+                    now,
+                )
+                return
+            }
+            if (!feedCameraFrameToSession(camSurface, timestampNs, textureTransform, now)) {
+                renderPassthroughFrame(timestampNs, textureTransform)
+                reportCameraSurfaceRenderFailure(session)
+                return
+            }
+            if (isShowingBoostedFrames && shouldFallbackToPassthrough(now)) {
+                Logger.d(
+                    TAG,
+                    "Boosted output stalled; falling back to passthrough while awaiting " +
+                        "resumption or recovery",
+                )
                 isShowingBoostedFrames = false
             }
-            lastFedFrameTimeMs = now
-            if (!renderPipeline.isSessionCameraSurfaceBound(camSurface)) {
-                renderPipeline.bindSessionCameraSurfaceToInputBridge(camSurface)
-            }
-            renderPipeline.inputBridge.render(timestampNs, textureTransform, camSurface)
             if (!isShowingBoostedFrames) {
                 renderPassthroughFrame(timestampNs, textureTransform)
             }
-            if (isBoostedFrameOverdue(now)) {
-                Logger.w(TAG, "No boosted frame received; destroying the session for recovery")
-                host.onSessionUnusable(session, "LowLightBoostSession stopped producing frames")
-            }
+            reportDeadSessionIfOverdue(session, now)
         } else {
             boostFeedSession = null
+            brightBypass.exit()
             renderPassthroughFrame(timestampNs, textureTransform)
             if (isEnabled) {
                 if (session != null) {
@@ -205,6 +271,79 @@ internal class LowLightBoostFrameRouter(
             }
         }
     }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun handleBrightBypassFrame(
+        session: LowLightBoostSession,
+        camSurface: Surface,
+        timestampNs: Long,
+        frameTsUs: Long,
+        textureTransform: FloatArray,
+        nowMs: Long,
+    ) {
+        renderPassthroughFrame(timestampNs, textureTransform)
+        if (brightBypass.shouldSendProbe(nowMs)) {
+            if (!feedCameraFrameToSession(camSurface, timestampNs, textureTransform, nowMs)) {
+                reportCameraSurfaceRenderFailure(session)
+                return
+            }
+            brightBypass.onProbeSent(nowMs, frameTsUs)?.let { matchedResult ->
+                host.forwardCaptureResult(session, matchedResult)
+                if (host.activeSession !== session) {
+                    return
+                }
+            }
+        }
+        reportDeadSessionIfOverdue(session, nowMs)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun reportCameraSurfaceRenderFailure(session: LowLightBoostSession) {
+        Logger.w(
+            TAG,
+            "Failed to render frame to LowLightBoostSession camera surface; " +
+                "destroying session for recovery",
+        )
+        host.onSessionUnusable(
+            session,
+            "Failed to render frame to LowLightBoostSession camera surface",
+        )
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun reportDeadSessionIfOverdue(session: LowLightBoostSession, nowMs: Long) {
+        if (isBoostedFrameOverdue(nowMs)) {
+            Logger.w(TAG, "No boosted frame received; destroying the session for recovery")
+            host.onSessionUnusable(session, "LowLightBoostSession stopped producing frames")
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun feedCameraFrameToSession(
+        camSurface: Surface,
+        timestampNs: Long,
+        textureTransform: FloatArray,
+        nowMs: Long,
+    ): Boolean {
+        lastFedFrameTimeMs = nowMs
+        if (!renderPipeline.isSessionCameraSurfaceBound(camSurface)) {
+            renderPipeline.bindSessionCameraSurfaceToInputBridge(camSurface)
+        }
+        if (!renderPipeline.inputBridge.render(timestampNs, textureTransform, camSurface)) {
+            return false
+        }
+        unansweredInputFrames++
+        return true
+    }
+
+    /**
+     * Returns true if the session hasn't produced boosted output across consecutive frames, so the
+     * preview can fall back to passthrough quickly without prematurely destroying a transiently
+     * stalled session.
+     */
+    private fun shouldFallbackToPassthrough(nowMs: Long): Boolean =
+        unansweredInputFrames >= MIN_UNANSWERED_FRAMES_FOR_STALL_FALLBACK &&
+            (nowMs - lastBoostedFrameTimeMs) >= BOOSTED_STALL_FALLBACK_MS
 
     /**
      * Returns true if the session that has been receiving camera frames since
@@ -232,11 +371,13 @@ internal class LowLightBoostFrameRouter(
     /**
      * Frame callback invoked when a boosted frame arrives on
      * [LowLightBoostRenderPipeline.outputBridge]. Renders it to the downstream output if Low Light
-     * Boost is enabled and camera frames are being sent to the active session.
+     * Boost is enabled and camera frames are being sent to the active session (or silently drains
+     * probe outputs during bright-scene bypass while still resetting the stall timer).
      *
-     * The output keeps showing passthrough frames until the first boosted frame arrives. Boosted
-     * frames of camera frames already shown in passthrough mode are dropped (for up to
-     * [BOOSTED_FRAME_CATCH_UP_TIMEOUT_MS]), so frame timestamps don't go back.
+     * The output keeps showing passthrough frames until the first boosted frame arrives (or resumes
+     * after a soft stall fallback). Boosted frames of camera frames already shown in passthrough
+     * mode are dropped (for up to [BOOSTED_FRAME_CATCH_UP_TIMEOUT_MS]), so frame timestamps don't
+     * go back.
      */
     internal fun onOutputFrameAvailable(timestampNs: Long, textureTransform: FloatArray) {
         val session = host.activeSession
@@ -248,10 +389,16 @@ internal class LowLightBoostFrameRouter(
             return
         }
         val now = SystemClock.elapsedRealtime()
-        if (firstBoostedFrameTimeMs == 0L) {
-            firstBoostedFrameTimeMs = now
-        }
+        unansweredInputFrames = 0
         lastBoostedFrameTimeMs = now
+        brightBypass.onBoostedOutputReceived()
+        if (brightBypass.isActive) {
+            // Drain probe outputs silently via updateTexImage() without interrupting 1-pass
+            // passthrough or triggering EGL producer switches.
+            return
+        }
+        // Switch immediately when boosted output resumes so passthrough stops advancing
+        // lastPassthroughTimestampNs and lagged boosted frames can catch up within the drop window.
         if (!isShowingBoostedFrames) {
             // Stop showing passthrough frames from now on.
             Logger.d(
@@ -261,13 +408,14 @@ internal class LowLightBoostFrameRouter(
                     "$lastPassthroughTimestampNs)",
             )
             isShowingBoostedFrames = true
+            boostedOutputSwitchTimeMs = now
         }
         // Boosted frames lag behind camera frames, so drop the ones whose camera frames were
         // already shown in passthrough mode. Only do it for a short time, in case the session
         // doesn't keep the camera timestamps.
         if (
             timestampNs <= lastPassthroughTimestampNs &&
-                now - firstBoostedFrameTimeMs < BOOSTED_FRAME_CATCH_UP_TIMEOUT_MS
+                now - boostedOutputSwitchTimeMs < BOOSTED_FRAME_CATCH_UP_TIMEOUT_MS
         ) {
             return
         }
@@ -290,6 +438,14 @@ internal class LowLightBoostFrameRouter(
         private const val FIRST_BOOSTED_FRAME_EXTRA_TIMEOUT_MS = 3000L
 
         /**
+         * Soft passthrough fallback thresholds while awaiting either resumption of a transiently
+         * stalled session or the hard [BOOSTED_FRAME_TIMEOUT_MS] recovery. Kept well above ~10 fps
+         * dark-scene frame jitter so active low-light boosting isn't interrupted unnecessarily.
+         */
+        private const val BOOSTED_STALL_FALLBACK_MS = 350L
+        private const val MIN_UNANSWERED_FRAMES_FOR_STALL_FALLBACK = 3
+
+        /**
          * The longest gap between camera frames that isn't treated as a pause of the camera stream.
          * Used in two ways:
          * - A wall-clock gap between camera frames sent to the session restarts the boosted frame
@@ -307,7 +463,7 @@ internal class LowLightBoostFrameRouter(
 
         /**
          * How long boosted frames of camera frames already shown in passthrough mode are dropped
-         * after the first boosted frame arrives.
+         * after switching from passthrough to boosted frames.
          */
         private const val BOOSTED_FRAME_CATCH_UP_TIMEOUT_MS = 1000L
     }

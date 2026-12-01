@@ -16,6 +16,7 @@
 
 package androidx.wear.compose.remote.material3.previews
 
+import androidx.compose.remote.creation.compose.capture.RemoteProfile
 import androidx.compose.remote.creation.compose.layout.RemoteAlignment
 import androidx.compose.remote.creation.compose.layout.RemoteBox
 import androidx.compose.remote.creation.compose.layout.RemoteComposable
@@ -33,7 +34,6 @@ import androidx.compose.remote.creation.compose.state.rs
 import androidx.compose.remote.creation.compose.state.rsp
 import androidx.compose.remote.creation.compose.state.toRemoteString
 import androidx.compose.remote.creation.compose.text.RemoteTextAlign
-import androidx.compose.remote.creation.profile.Profile
 import androidx.compose.remote.tooling.preview.RemoteContentPreview
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
@@ -50,7 +50,7 @@ import java.text.DecimalFormat
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressIndicatorPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) { Container { RemoteCurvedProgressEnabled() } }
 }
@@ -91,7 +91,7 @@ fun RemoteCurvedProgressNoGap() {
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressNoCollapse99ProgressPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressNoCollapse99Progress() }
@@ -101,7 +101,7 @@ private fun RemoteCurvedProgressNoCollapse99ProgressPreview(
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressNoCollapse100ProgressPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressNoCollapse100Progress() }
@@ -167,7 +167,7 @@ fun RemoteCurvedProgressIndicatorCollapseNoFadeOut96Progress() {
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressIndicatorCollapse4ProgressPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressIndicatorCollapse4Progress() }
@@ -177,7 +177,7 @@ private fun RemoteCurvedProgressIndicatorCollapse4ProgressPreview(
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressIndicatorCollapse96ProgressPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressIndicatorCollapse96Progress() }
@@ -187,7 +187,7 @@ private fun RemoteCurvedProgressIndicatorCollapse96ProgressPreview(
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressIndicatorCollapseNoFadeOut96ProgressPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressIndicatorCollapseNoFadeOut96Progress() }
@@ -198,7 +198,7 @@ private fun RemoteCurvedProgressIndicatorCollapseNoFadeOut96ProgressPreview(
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressFullRing99ProgressPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressFullRing99Progress() }
@@ -208,7 +208,7 @@ private fun RemoteCurvedProgressFullRing99ProgressPreview(
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressFullRing100ProgressPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressFullRing100Progress() }
@@ -238,7 +238,7 @@ fun RemoteCurvedProgressFullRing100Progress() {
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressIndicatorCustomColorPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressIndicatorCustomColor() }
@@ -263,7 +263,7 @@ fun RemoteCurvedProgressIndicatorCustomColor() {
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressIndicatorDisabledPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressIndicatorDisabled() }
@@ -284,7 +284,7 @@ fun RemoteCurvedProgressIndicatorDisabled() {
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressIndicatorOutroLoopPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressIndicatorOutroLoop() }
@@ -294,7 +294,7 @@ private fun RemoteCurvedProgressIndicatorOutroLoopPreview(
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressIndicatorIntroLoopPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressIndicatorIntroLoop() }
@@ -304,7 +304,7 @@ private fun RemoteCurvedProgressIndicatorIntroLoopPreview(
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressIndicatorCountdownIntroLoopPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressIndicatorCountdownIntroLoop() }
@@ -314,7 +314,7 @@ private fun RemoteCurvedProgressIndicatorCountdownIntroLoopPreview(
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressIndicatorCountdownOutroLoopPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressIndicatorCountdownOutroLoop() }
@@ -443,7 +443,7 @@ private fun Container(
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressIndicatorExpandFromZeroPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressIndicatorExpandFromZero() }
@@ -453,7 +453,7 @@ private fun RemoteCurvedProgressIndicatorExpandFromZeroPreview(
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressIndicatorCollapseToZeroPreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressIndicatorCollapseToZero() }
@@ -463,7 +463,7 @@ private fun RemoteCurvedProgressIndicatorCollapseToZeroPreview(
 @WearPreviewDevices
 @Composable
 private fun RemoteCurvedProgressIndicatorNoCollapsePreview(
-    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: Profile
+    @PreviewParameter(ProfilePreviewParameterProvider::class) profile: RemoteProfile
 ) {
     RemoteContentPreview(profile = profile) {
         Container { RemoteCurvedProgressIndicatorNoCollapse() }

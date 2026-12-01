@@ -107,6 +107,72 @@ class RemoteCurvedProgressIndicatorUnitTest {
         assertThat(closedAgainMissingSamples).isEqualTo(0)
     }
 
+    /** Without the collapsible dot there is no outro slide, so the ring closes only at 1f. */
+    @Test
+    fun fullCircle_dotNotCollapsible_closesRingOnlyAtProgressOne() {
+        val startAngle = 270f
+        val painter = painterRule.paintDocument {
+            RemoteCurvedProgressIndicator(
+                progress = RemoteFloat.createNamedRemoteFloat(ProgressName, 0.999f),
+                modifier = RemoteModifier.fillMaxSize(),
+                startAngle = startAngle.rf,
+                sweepAngle = 360f.rf,
+                colors = testColors(),
+                strokeWidth = StrokeWidthDp.rdp,
+                padding = 0.rdp,
+                gapAngleDegrees = GapAngleDegrees.rf,
+                dotCollapsible = false.rb,
+            )
+        }
+        val nearOneMissingSamples =
+            painter.countPinchSamplesNotIndicator(aroundDegrees = startAngle)
+
+        painter.setFloat(ProgressName, 1f)
+        val oneMissingSamples = painter.countPinchSamplesNotIndicator(aroundDegrees = startAngle)
+
+        assertThat(nearOneMissingSamples).isGreaterThan(0)
+        assertThat(oneMissingSamples).isEqualTo(0)
+    }
+
+    /**
+     * A full circle too short for its gap and thickness stays under the min progress even at 1f, so
+     * its dot is drawn where an open arc draws it rather than moved to close a ring.
+     */
+    @Test
+    fun fullCircle_tooShortForGapAndThickness_drawsDotLikeOpenArc() {
+        // A 30 px stroke on a ring of radius 4 px is about 430 degrees thick. Moving its start by
+        // half a thickness would move the dot by about 8 px.
+        val strokeDp = 30
+        val paddingDp = 81
+        fun indicatorCentroid(sweepAngle: Float): Pair<Float, Float> {
+            val pixels =
+                painterRule
+                    .paintDocument {
+                        RemoteCurvedProgressIndicator(
+                            progress = 1f.rf,
+                            modifier = RemoteModifier.fillMaxSize(),
+                            startAngle = 270f.rf,
+                            sweepAngle = sweepAngle.rf,
+                            colors = testColors(),
+                            strokeWidth = strokeDp.rdp,
+                            padding = paddingDp.rdp,
+                            gapAngleDegrees = GapAngleDegrees.rf,
+                        )
+                    }
+                    .pixelsWhere(::isIndicator)
+            assertWithMessage("sweep $sweepAngle").that(pixels).isNotEmpty()
+            val width = CanvasSizePx.toInt()
+            return pixels.map { it % width }.average().toFloat() to
+                pixels.map { it / width }.average().toFloat()
+        }
+
+        val (fullCircleX, fullCircleY) = indicatorCentroid(sweepAngle = 360f)
+        val (openArcX, openArcY) = indicatorCentroid(sweepAngle = 359f)
+
+        assertThat(fullCircleX).isWithin(CentroidTolerancePx).of(openArcX)
+        assertThat(fullCircleY).isWithin(CentroidTolerancePx).of(openArcY)
+    }
+
     @Test
     fun progressOne_sweepChangingAcross360_closesRingOnlyForFullCircle() {
         val startAngle = 270f
@@ -230,6 +296,31 @@ class RemoteCurvedProgressIndicatorUnitTest {
         assertThat(closedMissingSamples).isEqualTo(0)
         assertThat(painter.isIndicatorOnRing(startAngle + EdgeMarginDegrees)).isTrue()
         assertThat(painter.isIndicatorOnRing(startAngle - EdgeMarginDegrees)).isFalse()
+    }
+
+    @Test
+    fun introOutroFullCircle_countingDownBackToOne_closesRingOnceSettled() {
+        val painter = painterRule.paintDocument {
+            RemoteIntroOutroCurvedProgressIndicator(
+                progress = RemoteFloat.createNamedRemoteFloat(ProgressName, 1f),
+                modifier = RemoteModifier.fillMaxSize(),
+                startAngle = 270f.rf,
+                sweepAngle = 360f.rf,
+                colors = testColors(),
+                strokeWidth = StrokeWidthDp.rdp,
+                padding = 0.rdp,
+                countDown = true.rb,
+            )
+        }
+        painter.advanceTimeBy(SettledMillis)
+        painter.setFloat(ProgressName, 0.95f)
+        painter.advanceTimeBy(SettledMillis)
+
+        painter.setFloat(ProgressName, 1f)
+        painter.advanceTimeBy(SettledMillis)
+
+        assertThat(painter.countSamplesNotIndicatorOnRing(0f, 360f)).isEqualTo(0)
+        assertThat(painter.countPixels(::isTrack)).isEqualTo(0)
     }
 
     /**
@@ -375,6 +466,8 @@ class RemoteCurvedProgressIndicatorUnitTest {
         const val StrokeWidthDp = 8f
         const val StrokeWidthPx = StrokeWidthDp * PxPerDp
         const val GapAngleDegrees = 2f
+        /** Under a pixel, and well under the move of a dot whose start is shifted. */
+        const val CentroidTolerancePx = 0.5f
         /**
          * Several times the settling time of the progress animations, so that the tests don't
          * depend on their exact springs.

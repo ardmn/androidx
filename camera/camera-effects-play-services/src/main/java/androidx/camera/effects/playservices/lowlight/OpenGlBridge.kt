@@ -16,6 +16,7 @@
 
 package androidx.camera.effects.playservices.lowlight
 
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.os.Handler
@@ -26,14 +27,15 @@ import androidx.annotation.WorkerThread
 import androidx.camera.core.DynamicRange
 import androidx.camera.core.Logger
 import androidx.camera.core.processing.OpenGlRenderer
+import androidx.camera.core.processing.util.GLUtils
 
 /**
  * An [OpenGlRenderer] subclass for multiple [OpenGlRenderer] instances sharing a single GL thread.
  *
- * It restores its own EGL context before unregistering an output surface or releasing, and resets
- * the current output surface when rendering after another renderer was active. [OpenGlBridge] and
- * [OpenGlBridge.DetachedResources] call [ensureContextCurrent] before updating the texture of their
- * input [SurfaceTexture].
+ * It restores its own EGL context before unregistering an output surface, taking a snapshot, or
+ * releasing, and resets the current output surface when rendering after another renderer was
+ * active. [OpenGlBridge] and [OpenGlBridge.DetachedResources] call [ensureContextCurrent] before
+ * updating the texture of their input [SurfaceTexture].
  */
 @WorkerThread
 internal class ContextAwareOpenGlRenderer : OpenGlRenderer() {
@@ -90,6 +92,32 @@ internal class ContextAwareOpenGlRenderer : OpenGlRenderer() {
             mCurrentSurface = null
         }
         super.render(timestampNs, textureTransform, surface)
+        // OpenGlRenderer.render() logs and resets the entry to NO_OUTPUT_SURFACE when
+        // createWindowSurface or eglSwapBuffers fails instead of throwing.
+        check(mOutputSurfaceMap[surface].let { it != null && it !== GLUtils.NO_OUTPUT_SURFACE }) {
+            "Failed to render to the output surface (EGL surface unavailable)"
+        }
+    }
+
+    @WorkerThread
+    override fun snapshot(size: Size, textureTransform: FloatArray): Bitmap {
+        check(mInitialized.get()) { "OpenGlRenderer is not initialized" }
+        GLUtils.checkGlThreadOrThrow(mGlThread)
+        ensureContextCurrent()
+        try {
+            return super.snapshot(size, textureTransform)
+        } finally {
+            // super.snapshot() clears mCurrentSurface (once viewport setup is reached) while
+            // leaving the last window EGLSurface current; always clear mCurrentSurface before
+            // restoring the pbuffer so early failures cannot desync mCurrentSurface and a
+            // subsequent unregister never destroys a current EGL surface.
+            mCurrentSurface = null
+            try {
+                makeCurrent(mTempSurface)
+            } catch (e: IllegalStateException) {
+                Logger.w(TAG, "Failed to restore pbuffer EGL surface after snapshot", e)
+            }
+        }
     }
 
     @WorkerThread
@@ -307,16 +335,35 @@ internal class OpenGlBridge<S : Surface>(
     /**
      * Renders the current texture frame to [outputSurface] using [transformMatrix], registering
      * [outputSurface] first if needed, e.g. after the renderer was recreated.
+     *
+     * @return true if the frame was rendered and swapped to [outputSurface] without error.
      */
     @WorkerThread
-    internal fun render(timestampNs: Long, transformMatrix: FloatArray, outputSurface: Surface) {
-        val activeRenderer = renderer ?: return
+    internal fun render(
+        timestampNs: Long,
+        transformMatrix: FloatArray,
+        outputSurface: Surface,
+    ): Boolean {
+        val activeRenderer = renderer ?: return false
         registerOutputSurface(outputSurface)
-        try {
+        if (!isOutputRegistered(outputSurface)) {
+            return false
+        }
+        return try {
             activeRenderer.render(timestampNs, transformMatrix, outputSurface)
+            true
         } catch (e: RuntimeException) {
             Logger.w(TAG, "[$name] Failed to render frame to output surface", e)
+            false
         }
+    }
+
+    /** Takes a snapshot of the current external texture frame as a [Bitmap]. */
+    @WorkerThread
+    internal fun snapshot(size: Size, textureTransform: FloatArray): Bitmap {
+        val activeRenderer =
+            renderer ?: throw IllegalStateException("[$name] OpenGlRenderer is not initialized")
+        return activeRenderer.snapshot(size, textureTransform)
     }
 
     /**

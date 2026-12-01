@@ -16,6 +16,7 @@
 
 package androidx.camera.effects.playservices.lowlight
 
+import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.util.Size
 import android.view.Surface
@@ -45,6 +46,18 @@ internal class FakeGlRenderer(
     /** The output surface of each [render] call, in order. */
     val renderedSurfaces = mutableListOf<Surface>()
 
+    /** Surfaces for which [render] throws [IllegalStateException]. */
+    val failRenderSurfaces = mutableSetOf<Surface>()
+
+    /** Whether [snapshot] should throw [IllegalStateException]. */
+    var failSnapshot = false
+
+    /** The `(size, textureTransform)` arguments of each [snapshot] call, in order. */
+    val snapshotCalls = mutableListOf<Pair<Size, FloatArray>>()
+
+    /** Bitmaps returned by [snapshot], in call order, for verifying recycling. */
+    val snapshotBitmaps = mutableListOf<Bitmap>()
+
     override fun init(dynamicRange: DynamicRange): GraphicDeviceInfo {
         if (failInit) {
             throw IllegalStateException("Failed to initialize EGL")
@@ -68,7 +81,20 @@ internal class FakeGlRenderer(
     }
 
     override fun render(timestampNs: Long, textureTransform: FloatArray, surface: Surface) {
+        if (surface in failRenderSurfaces) {
+            throw IllegalStateException("glDrawArrays: GL error 0x505")
+        }
         renderedSurfaces.add(surface)
+    }
+
+    override fun snapshot(size: Size, textureTransform: FloatArray): Bitmap {
+        if (failSnapshot) {
+            throw IllegalStateException("glReadPixels: GL error 0x502")
+        }
+        snapshotCalls.add(size to textureTransform.clone())
+        return Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888).also {
+            snapshotBitmaps.add(it)
+        }
     }
 }
 
@@ -76,6 +102,12 @@ internal class FakeGlRenderer(
 internal class FakeSurfaceOutput(
     private val surface: Surface,
     private val format: Int = ImageFormatConstants.INTERNAL_DEFINED_IMAGE_FORMAT_PRIVATE,
+    private val targets: Int = CameraEffect.PREVIEW,
+    private val size: Size = Size(1920, 1080),
+    private val onUpdateTransformMatrix: (output: FloatArray, input: FloatArray) -> Unit =
+        { output, input ->
+            System.arraycopy(input, 0, output, 0, minOf(output.size, input.size))
+        },
 ) : SurfaceOutput {
     var isClosed = false
         private set
@@ -89,11 +121,11 @@ internal class FakeSurfaceOutput(
         return surface
     }
 
-    override fun getTargets(): Int = CameraEffect.PREVIEW
+    override fun getTargets(): Int = targets
 
     override fun getFormat(): Int = format
 
-    override fun getSize(): Size = Size(1920, 1080)
+    override fun getSize(): Size = size
 
     override fun getSensorToBufferTransform(): Matrix = Matrix()
 
@@ -101,5 +133,7 @@ internal class FakeSurfaceOutput(
         isClosed = true
     }
 
-    override fun updateTransformMatrix(output: FloatArray, input: FloatArray) {}
+    override fun updateTransformMatrix(output: FloatArray, input: FloatArray) {
+        onUpdateTransformMatrix(output, input)
+    }
 }
