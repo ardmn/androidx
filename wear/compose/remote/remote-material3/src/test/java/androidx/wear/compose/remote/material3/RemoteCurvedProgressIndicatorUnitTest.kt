@@ -22,8 +22,12 @@ import androidx.compose.remote.creation.compose.state.RemoteFloat
 import androidx.compose.remote.creation.compose.state.rb
 import androidx.compose.remote.creation.compose.state.rdp
 import androidx.compose.remote.creation.compose.state.rf
+import androidx.compose.ui.graphics.Color
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
+import kotlin.math.PI
+import kotlin.math.asin
+import kotlin.math.sqrt
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -136,25 +140,23 @@ class RemoteCurvedProgressIndicatorUnitTest {
         val strokeDp = 30
         val paddingDp = 81
         fun indicatorCentroid(sweepAngle: Float): Pair<Float, Float> {
-            val pixels =
-                painterRule
-                    .paintDocument {
-                        RemoteCurvedProgressIndicator(
-                            progress = 1f.rf,
-                            modifier = RemoteModifier.fillMaxSize(),
-                            startAngle = 270f.rf,
-                            sweepAngle = sweepAngle.rf,
-                            colors = testColors(),
-                            strokeWidth = strokeDp.rdp,
-                            padding = paddingDp.rdp,
-                            gapAngleDegrees = GapAngleDegrees.rf,
-                        )
-                    }
-                    .pixelsWhere(::isIndicator)
+            val painter = painterRule.paintDocument {
+                RemoteCurvedProgressIndicator(
+                    progress = 1f.rf,
+                    modifier = RemoteModifier.fillMaxSize(),
+                    startAngle = 270f.rf,
+                    sweepAngle = sweepAngle.rf,
+                    colors = testColors(),
+                    strokeWidth = strokeDp.rdp,
+                    padding = paddingDp.rdp,
+                    gapAngleDegrees = GapAngleDegrees.rf,
+                )
+            }
+            val pixels = painter.pixelsWhere(::isIndicator)
             assertWithMessage("sweep $sweepAngle").that(pixels).isNotEmpty()
-            val width = CanvasSizePx.toInt()
-            return pixels.map { it % width }.average().toFloat() to
-                pixels.map { it / width }.average().toFloat()
+            val centers = pixels.map { painter.pixelCenterPx(it) }
+            return centers.map { it.x }.average().toFloat() to
+                centers.map { it.y }.average().toFloat()
         }
 
         val (fullCircleX, fullCircleY) = indicatorCentroid(sweepAngle = 360f)
@@ -181,7 +183,7 @@ class RemoteCurvedProgressIndicatorUnitTest {
         }
         val fullCircleMissing = painter.countSamplesNotIndicatorOnRing(0f, 360f)
 
-        painter.setFloat(sweepName, 300f)
+        painter.setFloat(sweepName, OpenArcSweepAngle)
         val openArcInsideStart = painter.isIndicatorOnRing(startAngle + EdgeMarginDegrees)
         val openArcBeforeStart = painter.isIndicatorOnRing(startAngle - EdgeMarginDegrees)
         painter.setFloat(sweepName, 360f)
@@ -369,9 +371,9 @@ class RemoteCurvedProgressIndicatorUnitTest {
 
     @Test
     fun openArc_progressOne_fillsSweepWithRoundCapsInsideIt() {
-        val startAngle = 135f
+        val startAngle = OpenArcStartAngle
         val capCenterInset = arcDegrees(StrokeWidthPx / 2f, RingRadiusPx)
-        for (sweepAngle in listOf(90f, 300f, 355f)) {
+        for (sweepAngle in listOf(90f, OpenArcSweepAngle, CapsNearlyMeetingSweepAngle)) {
             val endAngle = startAngle + sweepAngle
             val painter = painterRule.paintDocument {
                 RemoteCurvedProgressIndicator(
@@ -408,6 +410,289 @@ class RemoteCurvedProgressIndicatorUnitTest {
         }
     }
 
+    @Test
+    fun progressZero_drawsTrackOverSweepAndNoIndicator() {
+        data class ZeroProgressCase(
+            val sweepAngle: Float,
+            val dotCollapsible: Boolean = true,
+            val reverseDirection: Boolean = false,
+        )
+        for (zeroProgressCase in
+            listOf(
+                ZeroProgressCase(sweepAngle = OpenArcSweepAngle),
+                ZeroProgressCase(sweepAngle = 360f),
+                ZeroProgressCase(sweepAngle = OpenArcSweepAngle, dotCollapsible = false),
+                ZeroProgressCase(sweepAngle = 360f, dotCollapsible = false),
+                ZeroProgressCase(sweepAngle = OpenArcSweepAngle, reverseDirection = true),
+            )) {
+            val painter = painterRule.paintDocument {
+                RemoteCurvedProgressIndicator(
+                    progress = 0f.rf,
+                    modifier = RemoteModifier.fillMaxSize(),
+                    startAngle = OpenArcStartAngle.rf,
+                    sweepAngle = zeroProgressCase.sweepAngle.rf,
+                    colors = testColors(),
+                    strokeWidth = StrokeWidthDp.rdp,
+                    padding = 0.rdp,
+                    gapAngleDegrees = GapAngleDegrees.rf,
+                    dotCollapsible = zeroProgressCase.dotCollapsible.rb,
+                    reverseDirection = zeroProgressCase.reverseDirection.rb,
+                )
+            }
+
+            val message = "$zeroProgressCase"
+            assertWithMessage(message).that(painter.countPixels(::isIndicator)).isEqualTo(0)
+            assertWithMessage(message)
+                .that(
+                    painter.countSamplesNotTrackClearOfEnds(
+                        sweepAngle = zeroProgressCase.sweepAngle,
+                        reverseDirection = zeroProgressCase.reverseDirection,
+                    )
+                )
+                .isEqualTo(0)
+        }
+    }
+
+    @Test
+    fun openArc_progressZero_drawsNoTrackOutsideSweep() {
+        val endAngle = OpenArcStartAngle + OpenArcSweepAngle
+        val painter = painterRule.paintDocument {
+            RemoteCurvedProgressIndicator(
+                progress = 0f.rf,
+                modifier = RemoteModifier.fillMaxSize(),
+                startAngle = OpenArcStartAngle.rf,
+                sweepAngle = OpenArcSweepAngle.rf,
+                colors = testColors(),
+                strokeWidth = StrokeWidthDp.rdp,
+                padding = 0.rdp,
+                gapAngleDegrees = GapAngleDegrees.rf,
+            )
+        }
+        val beyondEndsDegrees = arcDegrees(px = StrokeWidthPx, radiusPx = RingRadiusPx)
+
+        val trackBeforeStart =
+            painter.countSamplesMatchingOnRing(
+                isColor = ::isTrack,
+                fromDegrees = OpenArcStartAngle - EdgeMarginDegrees - beyondEndsDegrees,
+                toDegrees = OpenArcStartAngle - EdgeMarginDegrees,
+            )
+        val trackAfterEnd =
+            painter.countSamplesMatchingOnRing(
+                isColor = ::isTrack,
+                fromDegrees = endAngle + EdgeMarginDegrees,
+                toDegrees = endAngle + EdgeMarginDegrees + beyondEndsDegrees,
+            )
+
+        assertThat(trackBeforeStart).isEqualTo(0)
+        assertThat(trackAfterEnd).isEqualTo(0)
+    }
+
+    @Test
+    fun progressReachingAndLeavingZero_hidesAndShowsIndicator() {
+        val painter = painterRule.paintDocument {
+            RemoteCurvedProgressIndicator(
+                progress = RemoteFloat.createNamedRemoteFloat(ProgressName, 0.5f),
+                modifier = RemoteModifier.fillMaxSize(),
+                startAngle = OpenArcStartAngle.rf,
+                sweepAngle = OpenArcSweepAngle.rf,
+                colors = testColors(),
+                strokeWidth = StrokeWidthDp.rdp,
+                padding = 0.rdp,
+                gapAngleDegrees = GapAngleDegrees.rf,
+                dotCollapsible = false.rb,
+            )
+        }
+        val halfwayIndicatorPixels = painter.countPixels(::isIndicator)
+
+        painter.setFloat(ProgressName, 0f)
+        val zeroIndicatorPixels = painter.countPixels(::isIndicator)
+        val zeroTrackMissing = painter.countSamplesNotTrackClearOfEnds(OpenArcSweepAngle)
+        painter.setFloat(
+            ProgressName,
+            dotRangeFractionProgress(
+                dotRangeFraction = NearEndOfDotRangeFraction,
+                sweepAngle = OpenArcSweepAngle,
+            ),
+        )
+        val leftZeroIndicatorPixels = painter.countPixels(::isIndicator)
+
+        assertThat(halfwayIndicatorPixels).isGreaterThan(0)
+        assertThat(zeroIndicatorPixels).isEqualTo(0)
+        assertThat(zeroTrackMissing).isEqualTo(0)
+        assertThat(leftZeroIndicatorPixels).isGreaterThan(0)
+    }
+
+    @Test
+    fun introOutro_progressZero_drawsTrackOnlyOnceSettled() {
+        for (countDown in listOf(false, true)) {
+            val painter = painterRule.paintDocument {
+                RemoteIntroOutroCurvedProgressIndicator(
+                    progress = RemoteFloat.createNamedRemoteFloat(ProgressName, 0.5f),
+                    modifier = RemoteModifier.fillMaxSize(),
+                    startAngle = OpenArcStartAngle.rf,
+                    sweepAngle = OpenArcSweepAngle.rf,
+                    colors = testColors(),
+                    strokeWidth = StrokeWidthDp.rdp,
+                    padding = 0.rdp,
+                    gapAngleDegrees = GapAngleDegrees.rf,
+                    countDown = countDown.rb,
+                )
+            }
+            painter.advanceTimeBy(SettledMillis)
+
+            painter.setFloat(ProgressName, 0f)
+            painter.advanceTimeBy(SettledMillis)
+
+            val message = "countDown $countDown"
+            assertWithMessage(message).that(painter.countPixels(::isIndicator)).isEqualTo(0)
+            assertWithMessage(message)
+                .that(painter.countSamplesNotTrackClearOfEnds(OpenArcSweepAngle))
+                .isEqualTo(0)
+        }
+    }
+
+    @Test
+    fun progressBelowZero_drawsAsProgressZero() {
+        for (sweepAngle in listOf(OpenArcSweepAngle, 360f)) {
+            val painter = paintNamedProgressIndicator(progress = 0f, sweepAngle = sweepAngle)
+            val zeroIndicatorPixels = painter.pixelsWhere(::isIndicator)
+            val zeroTrackPixels = painter.pixelsWhere(::isTrack)
+
+            painter.setFloat(ProgressName, BelowZeroProgress)
+
+            val message = "sweep $sweepAngle"
+            assertWithMessage(message)
+                .that(painter.pixelsWhere(::isIndicator))
+                .isEqualTo(zeroIndicatorPixels)
+            assertWithMessage(message)
+                .that(painter.pixelsWhere(::isTrack))
+                .isEqualTo(zeroTrackPixels)
+        }
+    }
+
+    @Test
+    fun progressAboveOne_drawsAsProgressOne() {
+        for (sweepAngle in listOf(OpenArcSweepAngle, 360f)) {
+            val painter = paintNamedProgressIndicator(progress = 1f, sweepAngle = sweepAngle)
+            val oneIndicatorPixels = painter.pixelsWhere(::isIndicator)
+            val oneTrackPixels = painter.pixelsWhere(::isTrack)
+
+            painter.setFloat(ProgressName, AboveOneProgress)
+
+            val message = "sweep $sweepAngle"
+            assertWithMessage(message)
+                .that(painter.pixelsWhere(::isIndicator))
+                .isEqualTo(oneIndicatorPixels)
+            assertWithMessage(message)
+                .that(painter.pixelsWhere(::isTrack))
+                .isEqualTo(oneTrackPixels)
+        }
+    }
+
+    @Test
+    fun fullCircle_progressHalf_endsIndicatorAtHalfTheSweep() {
+        val startAngle = 270f
+        val progress = 0.5f
+        for (sweepAngle in listOf(360f, OverFullCircleSweepAngle)) {
+            val painter = painterRule.paintDocument {
+                RemoteCurvedProgressIndicator(
+                    progress = progress.rf,
+                    modifier = RemoteModifier.fillMaxSize(),
+                    startAngle = startAngle.rf,
+                    sweepAngle = sweepAngle.rf,
+                    colors = testColors(),
+                    strokeWidth = StrokeWidthDp.rdp,
+                    padding = 0.rdp,
+                    gapAngleDegrees = GapAngleDegrees.rf,
+                )
+            }
+            val endAngle =
+                wearM3IndicatorEndAngle(
+                    startAngle = startAngle,
+                    progressSweep = sweepAngle * progress,
+                )
+
+            val message = "sweep $sweepAngle"
+            assertWithMessage(message)
+                .that(painter.isIndicatorOnRing(endAngle - EdgeMarginDegrees))
+                .isTrue()
+            assertWithMessage(message)
+                .that(painter.isIndicatorOnRing(endAngle + EdgeMarginDegrees))
+                .isFalse()
+        }
+    }
+
+    @Test
+    fun progressHalfwayThroughDotRange_drawsDotSmallerThanNearEndOfRange() {
+        for (sweepAngle in listOf(OpenArcSweepAngle, 360f)) {
+            val halfwayDotPixelDegrees =
+                paintDotPixelDegrees(
+                    progress =
+                        dotRangeFractionProgress(dotRangeFraction = 0.5f, sweepAngle = sweepAngle),
+                    sweepAngle = sweepAngle,
+                )
+            val nearEndDotPixelDegrees =
+                paintDotPixelDegrees(
+                    progress =
+                        dotRangeFractionProgress(
+                            dotRangeFraction = NearEndOfDotRangeFraction,
+                            sweepAngle = sweepAngle,
+                        ),
+                    sweepAngle = sweepAngle,
+                )
+
+            assertWithMessage("sweep $sweepAngle").that(halfwayDotPixelDegrees).isNotEmpty()
+            assertWithMessage("sweep $sweepAngle")
+                .that(halfwayDotPixelDegrees.size)
+                .isLessThan(nearEndDotPixelDegrees.size)
+        }
+    }
+
+    @Test
+    fun progressNearEndOfDotRange_drawsDotNearlyAsWideAsStroke() {
+        for (sweepAngle in listOf(OpenArcSweepAngle, 360f)) {
+            val dotPixelDegrees =
+                paintDotPixelDegrees(
+                    progress =
+                        dotRangeFractionProgress(
+                            dotRangeFraction = NearEndOfDotRangeFraction,
+                            sweepAngle = sweepAngle,
+                        ),
+                    sweepAngle = sweepAngle,
+                )
+
+            assertWithMessage("sweep $sweepAngle").that(dotPixelDegrees).isNotEmpty()
+            assertWithMessage("sweep $sweepAngle")
+                .that(diameterOfDiscPx(areaPx = dotPixelDegrees.size))
+                .isWithin(DotDiameterTolerancePx)
+                .of(StrokeWidthPx * NearEndOfDotRangeFraction)
+        }
+    }
+
+    @Test
+    fun progressInDotRange_drawsDotWithinDotRangeFromStartAngle() {
+        for (sweepAngle in listOf(OpenArcSweepAngle, 360f)) {
+            for (dotRangeFraction in listOf(0.5f, NearEndOfDotRangeFraction)) {
+                val dotPixelDegrees =
+                    paintDotPixelDegrees(
+                        progress =
+                            dotRangeFractionProgress(
+                                dotRangeFraction = dotRangeFraction,
+                                sweepAngle = sweepAngle,
+                            ),
+                        sweepAngle = sweepAngle,
+                    )
+
+                val message = "sweep $sweepAngle, dot range fraction $dotRangeFraction"
+                assertWithMessage(message).that(dotPixelDegrees).isNotEmpty()
+                assertWithMessage(message).that(dotPixelDegrees.min()).isAtLeast(-EdgeMarginDegrees)
+                assertWithMessage(message)
+                    .that(dotPixelDegrees.max())
+                    .isAtMost(DotRangeDegrees + EdgeMarginDegrees)
+            }
+        }
+    }
+
     private fun DocumentPainterRule.DocumentPainter.countSamplesNotIndicatorOnRing(
         fromDegrees: Float,
         toDegrees: Float,
@@ -432,6 +717,94 @@ class RemoteCurvedProgressIndicatorUnitTest {
 
     private fun DocumentPainterRule.DocumentPainter.isIndicatorOnRing(degrees: Float): Boolean =
         isIndicator(colorOnCircle(degrees, RingRadiusPx))
+
+    /** Skips half a gap and an edge margin at each end, which Wear M3 leaves empty. */
+    private fun DocumentPainterRule.DocumentPainter.countSamplesNotTrackClearOfEnds(
+        sweepAngle: Float,
+        reverseDirection: Boolean = false,
+    ): Int {
+        val endInsetDegrees = GapAngleDegrees / 2f + EdgeMarginDegrees
+        val fromDegrees = OpenArcStartAngle + endInsetDegrees
+        val toDegrees = OpenArcStartAngle + sweepAngle - endInsetDegrees
+        return countRingSamplesMatching(
+            isColor = { !isTrack(it) },
+            fromDegrees = if (reverseDirection) MirrorAngle - toDegrees else fromDegrees,
+            toDegrees = if (reverseDirection) MirrorAngle - fromDegrees else toDegrees,
+            radiusPx = RingRadiusPx,
+            strokeWidthPx = StrokeWidthPx,
+        )
+    }
+
+    private fun DocumentPainterRule.DocumentPainter.countSamplesMatchingOnRing(
+        isColor: (Color) -> Boolean,
+        fromDegrees: Float,
+        toDegrees: Float,
+    ): Int =
+        countRingSamplesMatching(
+            isColor = isColor,
+            fromDegrees = fromDegrees,
+            toDegrees = toDegrees,
+            radiusPx = RingRadiusPx,
+            strokeWidthPx = StrokeWidthPx,
+        )
+
+    /**
+     * Reads the pixels before the next paint replaces the document. Returns signed degrees from the
+     * start angle.
+     */
+    private fun paintDotPixelDegrees(progress: Float, sweepAngle: Float): List<Float> {
+        val painter = painterRule.paintDocument {
+            RemoteCurvedProgressIndicator(
+                progress = progress.rf,
+                modifier = RemoteModifier.fillMaxSize(),
+                startAngle = OpenArcStartAngle.rf,
+                sweepAngle = sweepAngle.rf,
+                colors = testColors(),
+                strokeWidth = StrokeWidthDp.rdp,
+                padding = 0.rdp,
+                gapAngleDegrees = GapAngleDegrees.rf,
+            )
+        }
+        return painter.pixelsWhere(::isIndicator).map { pixelIndex ->
+            signedDegreesClockwise(
+                from = OpenArcStartAngle,
+                to = painter.degreesOfPixel(pixelIndex = pixelIndex),
+            )
+        }
+    }
+
+    private fun paintNamedProgressIndicator(
+        progress: Float,
+        sweepAngle: Float,
+    ): DocumentPainterRule.DocumentPainter = painterRule.paintDocument {
+        RemoteCurvedProgressIndicator(
+            progress = RemoteFloat.createNamedRemoteFloat(ProgressName, progress),
+            modifier = RemoteModifier.fillMaxSize(),
+            startAngle = OpenArcStartAngle.rf,
+            sweepAngle = sweepAngle.rf,
+            colors = testColors(),
+            strokeWidth = StrokeWidthDp.rdp,
+            padding = 0.rdp,
+            gapAngleDegrees = GapAngleDegrees.rf,
+        )
+    }
+
+    /**
+     * Where Wear M3 drawIndicatorSegment ends the round cap of an indicator of [progressSweep]:
+     * half its gapSweep before the end of the progress, plus half the stroke.
+     */
+    private fun wearM3IndicatorEndAngle(startAngle: Float, progressSweep: Float): Float =
+        startAngle + progressSweep - DotRangeDegrees / 2f +
+            arcDegrees(px = StrokeWidthPx / 2f, radiusPx = RingRadiusPx)
+
+    private fun dotRangeFractionProgress(dotRangeFraction: Float, sweepAngle: Float): Float =
+        DotRangeDegrees * dotRangeFraction / sweepAngle
+
+    private fun diameterOfDiscPx(areaPx: Int): Float = 2f * sqrt(areaPx / PI.toFloat())
+
+    /** The clockwise angle from [from] to [to], in degrees, negative when [to] is before [from]. */
+    private fun signedDegreesClockwise(from: Float, to: Float): Float =
+        (to - from + 180f).mod(360f) - 180f
 
     private companion object {
         const val CanvasSizePx = 200f
@@ -477,5 +850,45 @@ class RemoteCurvedProgressIndicatorUnitTest {
 
         /** Steps up to progress 1 that the ring closes over. */
         const val ProgressStepsBeforeFull = 20
+
+        /** An open arc, shorter than a full circle by much more than a round cap. */
+        const val OpenArcSweepAngle = 300f
+
+        /** An open arc whose round caps end about one stroke apart. */
+        const val CapsNearlyMeetingSweepAngle = 355f
+
+        /** The default `CurvedIndicatorStartAngle`, at the bottom left. */
+        const val OpenArcStartAngle = 135f
+
+        /** A reversed indicator mirrors its angles about the vertical axis, to 180 minus them. */
+        const val MirrorAngle = 180f
+
+        /** Wear M3 draws a dot up to its `gapSweep` (drawIndicatorSegment). */
+        val DotRangeDegrees = wearM3GapSweepDegrees()
+
+        /** Wear M3's gapSweep, with the gap angle as an arc length (gapSize). */
+        private fun wearM3GapSweepDegrees(): Float {
+            val gapPx = Math.toRadians(GapAngleDegrees.toDouble()) * RingRadiusPx
+            val chordPx = StrokeWidthPx + gapPx
+            return Math.toDegrees(2.0 * asin(chordPx / (2.0 * RingRadiusPx))).toFloat()
+        }
+
+        /** Inside the dot range by far more than float rounding. */
+        const val NearEndOfDotRangeFraction = 0.99f
+
+        /** Wear M3 coerces progress into 0..1, so this draws as progress 0. */
+        const val BelowZeroProgress = -0.5f
+
+        /** Wear M3 coerces progress into 0..1, so this draws as progress 1. */
+        const val AboveOneProgress = 1.5f
+
+        /**
+         * More than a full circle, so that a sweep clamped to 360 would end 20 degrees short at
+         * half progress. Extends the Wear M3 end-angle formula past 360, which M3 never draws.
+         */
+        const val OverFullCircleSweepAngle = 400f
+
+        /** Edge pixels move the diameter derived from the dot's area by up to about a pixel. */
+        const val DotDiameterTolerancePx = 1.5f
     }
 }

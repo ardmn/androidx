@@ -19,7 +19,9 @@ package androidx.wear.compose.remote.material3
 import androidx.compose.remote.creation.compose.layout.RemoteComposable
 import androidx.compose.remote.creation.compose.state.rc
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
@@ -73,6 +75,29 @@ internal fun DocumentPainterRule.DocumentPainter.countRingSamplesNotIndicator(
     strokeWidthPx: Float,
     antiAliasMarginPx: Float = AntiAliasMarginPx,
     sampleSpacingPx: Float = RingSampleSpacingPx,
+): Int =
+    countRingSamplesMatching(
+        isColor = { !isIndicator(it) },
+        fromDegrees = fromDegrees,
+        toDegrees = toDegrees,
+        radiusPx = radiusPx,
+        strokeWidthPx = strokeWidthPx,
+        antiAliasMarginPx = antiAliasMarginPx,
+        sampleSpacingPx = sampleSpacingPx,
+    )
+
+/**
+ * Counts ring samples whose color matches [isColor], kept [antiAliasMarginPx] inside the stroke
+ * edges.
+ */
+internal fun DocumentPainterRule.DocumentPainter.countRingSamplesMatching(
+    isColor: (Color) -> Boolean,
+    fromDegrees: Float,
+    toDegrees: Float,
+    radiusPx: Float,
+    strokeWidthPx: Float,
+    antiAliasMarginPx: Float = AntiAliasMarginPx,
+    sampleSpacingPx: Float = RingSampleSpacingPx,
 ): Int {
     require(toDegrees >= fromDegrees) { "No ring from $fromDegrees to $toDegrees degrees" }
 
@@ -81,13 +106,34 @@ internal fun DocumentPainterRule.DocumentPainter.countRingSamplesNotIndicator(
 
     val radialSteps = floor(halfDepthPx / sampleSpacingPx).toInt()
     val sampleRadiiPx = (-radialSteps..radialSteps).map { radiusPx + it * sampleSpacingPx }
-    val angleStepDegrees = arcDegrees(sampleSpacingPx, radiusPx)
+    val angleStepDegrees = arcDegrees(px = sampleSpacingPx, radiusPx = radiusPx)
     val angleSteps = ceil((toDegrees - fromDegrees) / angleStepDegrees).toInt()
     val sampleDegrees =
         (0..angleSteps).map { minOf(fromDegrees + it * angleStepDegrees, toDegrees) }
 
     val samples = sampleDegrees.flatMap { degrees -> sampleRadiiPx.map { degrees to it } }
     return samples.count { (degrees, sampleRadiusPx) ->
-        !isIndicator(colorOnCircle(degrees, sampleRadiusPx))
+        isColor(colorOnCircle(degrees = degrees, radiusPx = sampleRadiusPx))
     }
 }
+
+/** Returns the center of the pixel at [pixelIndex], in canvas pixels. */
+internal fun DocumentPainterRule.DocumentPainter.pixelCenterPx(pixelIndex: Int): Offset =
+    Offset(
+        x = pixelIndex % width + PixelCenterOffsetPx,
+        y = pixelIndex / width + PixelCenterOffsetPx,
+    )
+
+/**
+ * Returns the angle of the center of the pixel at [pixelIndex], clockwise from 3 o'clock, from -180
+ * to 180 degrees.
+ */
+internal fun DocumentPainterRule.DocumentPainter.degreesOfPixel(pixelIndex: Int): Float {
+    val center = pixelCenterPx(pixelIndex)
+    return Math.toDegrees(
+            atan2(y = (center.y - height / 2f).toDouble(), x = (center.x - width / 2f).toDouble())
+        )
+        .toFloat()
+}
+
+private const val PixelCenterOffsetPx = 0.5f
