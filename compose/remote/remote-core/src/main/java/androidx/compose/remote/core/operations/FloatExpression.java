@@ -142,7 +142,8 @@ public class FloatExpression extends Operation
             }
             mFloatAnimation.setTargetValue(v);
         } else if (value_changed && mSpring != null) {
-            if (isStartup) {
+            // A NaN or infinite value can leave the spring non-finite; restart it from v then.
+            if (isStartup || !mSpring.isFinite()) {
                 mSpring.setInitialValue(v);
                 mSpring.setTargetValue(v);
                 mSpring.get(context.getAnimationTime());

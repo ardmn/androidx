@@ -71,12 +71,24 @@ public class SpringStopEngine {
     }
 
     /**
-     * get the value the sping is starting from
+     * Returns true if the spring's position and velocity are finite. A step towards a NaN or
+     * infinite target, or a restart at NaN or infinity, leaves them non-finite.
      *
-     * @param v the value the sping is starting from
+     * @return true if both the position and the velocity are finite
+     */
+    public boolean isFinite() {
+        return Float.isFinite(mPos) && Float.isFinite(mV);
+    }
+
+    /**
+     * Sets the position the spring starts from and clears its velocity, so a spring left NaN by a
+     * non-finite step can settle again.
+     *
+     * @param v the value the spring restarts from
      */
     public void setInitialValue(float v) {
         mPos = v;
+        mV = 0;
     }
 
     /**
