@@ -135,7 +135,8 @@ public class FloatExpression extends Operation
         }
 
         if (value_changed && mFloatAnimation != null) {
-            if (Float.isNaN(mFloatAnimation.getTargetValue())) {
+            // From a NaN or infinite start, ease * (v - start) + start is never finite.
+            if (!Float.isFinite(mFloatAnimation.getTargetValue())) {
                 mFloatAnimation.setInitialValue(v);
             } else {
                 mFloatAnimation.setInitialValue(mFloatAnimation.getTargetValue());
